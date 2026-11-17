@@ -81,6 +81,12 @@ name = "PolyFun"
 git = "https://github.com/Verified-zkEVM/PolyFun"
 rev = "7f64d8b21a0e52d5f84b1a9477e9e65e44edf429"
 
+# Property-based tests (tests/LeanVMTests/Property/). A path while lean-hedgehog is private; to
+# become its git URL and a revision once it is public.
+[[require]]
+name = "hedgehog"
+path = "../../../../hedgehogqa/lean-hedgehog"
+
 [[lean_lib]]
 name = "LeanVM"
 globs = ["LeanVM.*"]
