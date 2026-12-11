@@ -10,7 +10,7 @@ the readers and decoders of the command-line drivers and of the verifier's files
 carries its shrinks (lean-hedgehog), so a failure is reported on a small input: a word shrinks to
 `0`, a list to fewer and smaller elements.
 
-A property is checked while its file compiles, `#eval check p name (seed := some (.ofNat 0))`: a
+A property is checked while its file compiles, by `check p name (seed := some (.ofNat 0))`: a
 property that fails is an error, with its counterexample, and the fixed seed makes every build
 check the same cases.
 -/
@@ -18,6 +18,13 @@ check the same cases.
 namespace LeanVMTests.Property
 
 open Hedgehog LeanVM.Parameters LeanVM.Protocol LeanVM.Protocol.Compile LeanVM.Protocol.KeccakHash
+
+/-- A `K` word prints as its lane: the statement gives it no `Repr`, and a counterexample is
+printed. -/
+instance : Repr K := ⟨fun a precedence ↦ reprPrec a.lane precedence⟩
+
+/-- An `E` scalar prints as its two limbs' lanes. -/
+instance : Repr E := ⟨fun x precedence ↦ reprPrec (x.c0.lane, x.c1.lane) precedence⟩
 
 /-- A 64-bit word: small ones often, any one otherwise; it shrinks to `0`. -/
 def genLane : Gen UInt64 :=
@@ -31,7 +38,7 @@ def genK : Gen K := K.ofLane <$> genLane
 def genE : Gen E := Gen.zipWith E.ofLimbs genK genK
 
 /-- A digest, of four lanes. -/
-def genDigest : Gen Digest :=
+def genDigest : Gen Digest256 :=
   Gen.zipWith (fun (a, b) (c, d) ↦ #v[a, b, c, d]) (Gen.zip genLane genLane)
     (Gen.zip genLane genLane)
 
@@ -39,26 +46,7 @@ def genDigest : Gen Digest :=
 def genByte : Gen UInt8 := Gen.integral (.constant 0 255)
 
 /-- Some bytes, at most `most`. -/
-def genBytes (most : ℕ := 96) : Gen (List UInt8) := Gen.list (.linear 0 most) genByte
-
-/-- A Merkle path: a position below `2^64`, as the plain rendering stores it, a short leaf and a
-short path. -/
-def genOpening : Gen Opening := do
-  let leafIndex ← Gen.nat (.exponential 0 (2 ^ 64 - 1))
-  let leaf ← Gen.list (.linear 0 5) genK
-  let path ← Gen.list (.linear 0 5) genDigest
-  pure ⟨leafIndex, leaf, path⟩
-
-/-- A proof's openings: a few phases of a few paths. -/
-def genPhases : Gen (List (List Opening)) :=
-  Gen.list (.linear 0 4) (Gen.list (.linear 0 4) genOpening)
-
-/-- An opening as its fields, which compare and print (`Opening` does neither). -/
-def Opening.view (o : Opening) : ℕ × List K × List Digest := (o.leafIndex, o.leaf, o.path)
-
-/-- Openings as their fields. -/
-def view (openings : List (List Opening)) : List (List (ℕ × List K × List Digest)) :=
-  openings.map (·.map Opening.view)
+def genBytes (most : Nat := 96) : Gen (List UInt8) := Gen.list (.linear 0 most) genByte
 
 /-- The bytes of a list, as the readers take them. -/
 def toByteArray (bytes : List UInt8) : ByteArray := ⟨bytes.toArray⟩
