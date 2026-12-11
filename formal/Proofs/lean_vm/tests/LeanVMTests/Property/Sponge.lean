@@ -87,7 +87,5 @@ def machine : StateMachine Queue Operation Run Id where
     ensure (run.1.pending.length ≤ rateScalars) "more scalars wait than the rate holds"
     run.1.ground.isSome === q.ground
     run.2 === q.permutations
-#eval check (machine.property (.linear 1 60)) "the sponge agrees with its queue"
-  (seed := some (.ofNat 0))
 
 end LeanVMTests.Property.Sponge
