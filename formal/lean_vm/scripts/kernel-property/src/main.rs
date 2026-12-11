@@ -28,6 +28,7 @@
 //! limbs, in the line's element order. A panic is printed as `panic <message>`.
 
 use std::io::{BufRead, Write};
+use std::mem::MaybeUninit;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use experimental_primitives::bit_fold::BitFold;
@@ -270,9 +271,10 @@ fn x8ie(rest: &[String]) -> [XE; 16] {
     let a = e8(rest, &mut i, XE::new).unwrap();
     let b = e8(rest, &mut i, XE::new).unwrap();
     expect_end(rest, &mut i).unwrap();
-    let mut out = [XE::ZERO; 16];
+    let mut out = [MaybeUninit::new(XE::ZERO); 16];
     xf::F128x8::store_interleaved(xf::F128x8::load(&a), xf::F128x8::load(&b), &mut out);
-    out
+    // SAFETY: every slot starts as zero, so a slot the kernel left unwritten reads as zero.
+    out.map(|word| unsafe { word.assume_init() })
 }
 
 fn x8de(rest: &[String]) -> [XE; 16] {
