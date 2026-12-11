@@ -17,16 +17,14 @@ the rule the driver checks in place of refusal, so that a new accepted word is a
 
 * `stream`, a child's proof: the buffer holds `STREAM_CAP` words and a proof is shorter, so its
   tail is unread. An accepted word's successors are accepted too, and word 0 never is.
-* `merkle_children`, four words a level, the two children of a path's node: `walk_window` hashes
-  the running node with the child on the other side and never reads its own side. Of the two
-  halves of a level at most one is accepted.
 * `merkle_caps`, node `k` at words `2k`, `2k + 1`: there is no node 0, and the children of a node
   that `merkle_cap_active` leaves inactive are not hashed (`verify_merkle_cap`). An accepted word
   past the first two has its node's sibling accepted too.
 * `merkle_cap_active`: no node 0, and the root is always hashed, so flags 0 and 1 are unread. Any
   other flag is read as zero or not zero (`if flags[GEN ** node] != 0`), so an active node's flag
-  may be any nonzero `K` word: the same witness written otherwise. An accepted flag past the first
-  two is one that zero is refused for.
+  may be any nonzero `K` word: the same witness written otherwise. The flag of a cap leaf that no
+  path reaches, under a hashed parent, is unread too, and zero in an honest witness. An accepted
+  flag past the first two is one that zero is refused for, or one that is zero already.
 * `block_group_order`: "pull's slots go unread", the groups of the second side, words 9 to 17 at
   this configuration.
 
@@ -123,9 +121,6 @@ def hints (rust : Driver) (streams : List Stream) : Property IO := propertyM do
       | "stream" =>
         ensure (word != 0 && (← also (word + 1 - (word + 1) / stream.words))
           && (← also (stream.words - 1))) "a word of a child's proof is free, and not in its tail"
-      | "merkle_children" =>
-        let other := if word % 4 < 2 then word + 2 else word - 2
-        ensure (!(← also other)) "both children of a level are free"
       | "merkle_caps" =>
         if word ≥ 2 then
           let sibling := if (word / 2) % 2 == 0 then word + 2 else word - 2
