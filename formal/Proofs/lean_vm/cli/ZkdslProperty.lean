@@ -60,27 +60,27 @@ def Driver.ask (driver : Driver) (words : List String) : TestT IO String := eval
 /-! ## Words -/
 
 /-- The word an integer literal below `2^128` denotes: its low 64 bits in limb `0`. -/
-def word (n : ℕ) : E := E.ofLimbs (K.ofBits (n % 2 ^ 64)) (K.ofBits (n / 2 ^ 64))
+def word (n : Nat) : E := E.ofLimbs (K.ofBits (n % 2 ^ 64)) (K.ofBits (n / 2 ^ 64))
 
 /-- The literal of a word. -/
-def literal (x : E) : ℕ := (x.limb 0).lane.toNat + 2 ^ 64 * (x.limb 1).lane.toNat
+def literal (x : E) : Nat := (x.limb 0).lane.toNat + 2 ^ 64 * (x.limb 1).lane.toNat
 
 /-- A word's two limbs, as the Rust harness takes a public-input word. -/
 def limbs (x : E) : List String := [toString (x.limb 0).lane.toNat, toString (x.limb 1).lane.toNat]
 
 /-- `x ^ n` by squaring. -/
-def power (x : E) (n : ℕ) : E :=
-  (List.range n.size).foldr (fun i acc ↦ if n.testBit i then acc * acc * x else acc * acc) 1
+def power (x : E) (n : Nat) : E :=
+  (List.range (n.log2 + 1)).foldr (fun i acc ↦ if n.testBit i then acc * acc * x else acc * acc) 1
 
 /-- The two cells of the Keccak-256 digest of some cells' first `length` bytes: a cell is two
 lanes, sixteen bytes. -/
-def digestCells (cells : List E) (length : ℕ) : E × E :=
+def digestCells (cells : List E) (length : Nat) : E × E :=
   let digest := keccak256 ((cells.flatMap E.toBytes).take length)
   (E.ofLimbs (K.ofLane digest[0]) (K.ofLane digest[1]),
     E.ofLimbs (K.ofLane digest[2]) (K.ofLane digest[3]))
 
 /-- The address of index `i`, `g^i`, as a word. -/
-def address (i : ℕ) : E := power (ofK g) i
+def address (i : Nat) : E := power (ofK g) i
 
 /-! ## Helper functions: an expression of two parameters -/
 
@@ -88,7 +88,7 @@ def address (i : ℕ) : E := power (ofK g) i
 inductive Body where
   | a
   | b
-  | lit (n : ℕ)
+  | lit (n : Nat)
   | add (x y : Body)
   | mul (x y : Body)
 
@@ -107,11 +107,11 @@ def Body.text : Body → String
   | .mul x y => s!"({x.text} * {y.text})"
 
 /-- A literal: a digit, a `K` word, or any word. -/
-def genLiteral : Gen ℕ :=
+def genLiteral : Gen Nat :=
   Gen.choice [Gen.nat (.constant 0 9), Gen.nat (.exponential 0 (2 ^ 64 - 1)),
     Gen.nat (.exponential 0 (2 ^ 128 - 1))]
 
-def genBody : ℕ → Gen Body
+def genBody : Nat → Gen Body
   | 0 => Gen.choice [pure .a, pure .b, .lit <$> genLiteral]
   | depth + 1 => Gen.choice [pure .a, pure .b, .lit <$> genLiteral,
       .add <$> genBody depth <*> genBody depth, .mul <$> genBody depth <*> genBody depth]
@@ -124,8 +124,8 @@ cells used, and the names used. -/
 structure Scope where
   lines : Array String := #[]
   names : Array (String × E × Bool) := #[]
-  cells : ℕ := 0
-  fresh : ℕ := 0
+  cells : Nat := 0
+  fresh : Nat := 0
   /-- The prover's witness streams a `hint_witness` program pops, a name's entries in pop order. -/
   witness : List (String × List (List E)) := []
 
@@ -237,7 +237,7 @@ def genStatement (helpers : Helpers) (s : Scope) : Gen Scope := do
     let kept ← Gen.nat (.constant 1 4)
     let words := (List.zip [a, b, c, d] [x, y, z, w]).zipIdx.map fun ((name, value), i) ↦
       if i < kept then (name, value) else ("0", 0)
-    let name (i : ℕ) := (words.getD i ("0", 0)).1
+    let name (i : Nat) := (words.getD i ("0", 0)).1
     let (d0, d1) := digestCells (words.map (·.2)) (16 * kept)
     let k := s!"k{s.fresh}"
     let length := if kept = 4 then "" else s!", len={16 * kept}"
@@ -318,7 +318,7 @@ def genStatement (helpers : Helpers) (s : Scope) : Gen Scope := do
     let count ← Gen.nat (.constant 1 5)
     let stop ← Gen.nat (.constant 0 count)
     let (c, z) ← genOperand s
-    let value (k : ℕ) := (List.range k).foldl (fun acc _ ↦ acc * x + y) x
+    let value (k : Nat) := (List.range k).foldl (fun acc _ ↦ acc * x + y) x
     let (h, i) := (s!"h{s.fresh}", s!"i{s.fresh}")
     let free := if stop < count ∧ value (stop + 1) ≠ z then
       #[s!"    {h}[GEN ** {stop + 1}] = {c}"] else #[]
@@ -369,7 +369,7 @@ def genStatement (helpers : Helpers) (s : Scope) : Gen Scope := do
     let words ← Gen.list (.singleton 6) (genOperand s)
     let cells := [(a, x), (b, y)] ++ words
     let (d0, d1) := digestCells (cells.map (·.2)) 128
-    let name (i : ℕ) := (cells.getD i ("0", 0)).1
+    let name (i : Nat) := (cells.getD i ("0", 0)).1
     let (t, k) := (s!"t{s.fresh}", s!"k{s.fresh}")
     let lines := s.lines ++ #[s!"    {t} = StackBuf(4)", s!"    {t}[0] = {name 4}",
       s!"    {t}[1] = {name 5}", s!"    {t}[2] = {name 6}", s!"    {t}[3] = {name 7}",
@@ -507,7 +507,7 @@ structure Program where
   witness : List (String × List (List E)) := []
 
 /-- The most heap cells the branches of a program use. -/
-def branchCells : ℕ := 16
+def branchCells : Nat := 16
 
 /-- A program; with `refused`, one whose last statement before it publishes cannot hold. -/
 def genProgramThat (refused : Bool) : Gen Program := do
@@ -584,7 +584,9 @@ def compiles (rust : Driver) (dir : System.FilePath) : Property IO := propertyM 
 /-- A program with a statement that cannot hold is refused by both trees, on the words it would
 publish. -/
 def refuses (rust : Driver) (dir : System.FilePath) : Property IO := propertyM do
-  let program ← forAllWith (fun p ↦ s!"{p.source}\n# witness {repr p.witness}") (genProgramThat true)
+  let program ← forAllWith (fun p ↦ s!"{p.source}\n# witness {
+    p.witness.map fun (name, entries) ↦ (name, entries.map (List.map literal))}")
+    (genProgramThat true)
   pure do
     let path := (dir / "refused.py").toString
     evalIO (IO.FS.writeFile path program.source)
@@ -599,7 +601,7 @@ def refuses (rust : Driver) (dir : System.FilePath) : Property IO := propertyM d
 
 /-- Where a proof's files are altered, and to what. -/
 inductive File where
-  | wire
+  | proof
   | publicInput
   | bytecode
   deriving Repr, BEq
@@ -607,13 +609,13 @@ inductive File where
 structure Alteration where
   file : File
   /-- A position, reduced modulo the file's length. -/
-  position : ℕ
+  position : Nat
   byte : UInt8
   deriving Repr
 
 /-- An alteration: mostly of the proof, near its start, where the scalars are, or anywhere. -/
 def genAlteration : Gen Alteration := do
-  let file ← Gen.frequency [(6, pure .wire), (1, pure .publicInput), (1, pure .bytecode)]
+  let file ← Gen.frequency [(6, pure .proof), (1, pure .publicInput), (1, pure .bytecode)]
   let position ← Gen.choice [Gen.nat (.linear 0 4000), Gen.nat (.exponential 0 (2 ^ 24))]
   pure ⟨file, position, ← Gen.integral (.constant 0 255)⟩
 
@@ -623,10 +625,10 @@ def alter (alterations : List Alteration) (file : File) (bytes : ByteArray) : By
     if a.file == file && bytes.size ≠ 0 then bytes.set! (a.position % bytes.size) a.byte else bytes)
     bytes
 
-/-- The Lean verifier's verdict on a wire proof's files (`lake exe leanvm-verify`). -/
-def leanAccepts (bytecode publicInput wire : String) : IO Bool := do
+/-- The Lean verifier's verdict on a proof's files (`lake exe leanvm-verify`). -/
+def leanAccepts (bytecode publicInput proof : String) : IO Bool := do
   let out ← IO.Process.output
-    { cmd := ".lake/build/bin/leanvm-verify", args := #[bytecode, publicInput, wire] }
+    { cmd := ".lake/build/bin/leanvm-verify", args := #[bytecode, publicInput, proof] }
   pure (out.exitCode == 0)
 
 /-- The proof of a generated program is accepted by the statement's verifier, compiled, and by the
@@ -645,15 +647,15 @@ def verifiers (rust verifier : Driver) (dir : System.FilePath) : Property IO := 
       (["export", "s", file "verified.py"] ++ limbs x ++ limbs y ++ [dir.toString]
         ++ witnessWords program.witness)
     ensure (exported.startsWith "ok ") s!"the stable prover: {exported}"
-    let honest := [file "bytecode.bin", file "public_input.bin", file "proof.wire"]
+    let honest := [file "bytecode.bin", file "public_input.bin", file "proof.bin"]
     (← verifier.ask honest) === "accept"
-    ensure (← evalIO (leanAccepts (file "bytecode.bin") (file "public_input.bin") (file "proof.wire")))
+    ensure (← evalIO (leanAccepts (file "bytecode.bin") (file "public_input.bin") (file "proof.bin")))
       "the Lean verifier refuses the Rust prover's proof"
     for (name, target) in [("bytecode.bin", File.bytecode), ("public_input.bin", .publicInput),
-        ("proof.wire", .wire)] do
+        ("proof.bin", .proof)] do
       let bytes ← evalIO (IO.FS.readBinFile (file name))
       evalIO (IO.FS.writeBinFile (file ("altered-" ++ name)) (alter alterations target bytes))
-    let altered := ["altered-bytecode.bin", "altered-public_input.bin", "altered-proof.wire"].map file
+    let altered := ["altered-bytecode.bin", "altered-public_input.bin", "altered-proof.bin"].map file
     let rustVerdict ← verifier.ask altered
     annotate s!"the Rust verifier, altered: {rustVerdict}"
     let leanVerdict ← evalIO (leanAccepts (altered.getD 0 "") (altered.getD 1 "") (altered.getD 2 ""))
@@ -667,7 +669,7 @@ def main (args : List String) : IO UInt32 := do
   let rust ← ZkdslProperty.Driver.start path
   let verifier ← do
     let child ← IO.Process.spawn
-      { cmd := "scripts/rust-verifier-cli/target/release/leanvm-rust-verify", args := #["--batch"],
+      { cmd := "scripts/target/release/leanvm-rust-verify", args := #["--batch"],
         stdin := .piped, stdout := .piped, stderr := .inherit }
     pure (⟨child.stdin, child.stdout⟩ : ZkdslProperty.Driver)
   let count := (args[1]?.bind String.toNat?).getD 100

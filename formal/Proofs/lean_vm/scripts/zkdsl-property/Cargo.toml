@@ -2,7 +2,7 @@
 # (cli/ZkdslProperty.lean) can compile, execute, prove and verify the programs it generates and set
 # the outcome beside what the Lean field arithmetic says the program computes.
 #
-# leanVM is this repository (`../../../..`), as for `wire-diff`; `Cargo.lock` is its.
+# leanVM is this repository (`../../../..`); `Cargo.lock` is its.
 [package]
 name = "leanvm-zkdsl-property"
 version = "0.0.0"
