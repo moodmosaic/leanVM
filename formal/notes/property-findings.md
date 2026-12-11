@@ -2,14 +2,13 @@
 
 What the generated-input tests ([lean-hedgehog](https://github.com/hedgehogqa/lean-hedgehog)) found in the Rust, with how to see each again. In short: no bug. The Rust agreed with the Lean definitions on every input but one, a panic no proof reaches (1 below, since fixed on `main`), and the recursion guest refused every changed hint but the words it never reads (2 below).
 
-The tests are `formal/lean_vm/tests/LeanVMTests/Property/` (Lean alone) and eight drivers that run the Rust beside the Lean definitions, each with a Rust harness on a line protocol:
+The tests are `formal/lean_vm/tests/LeanVMTests/Property/` (Lean alone, run by `lake exe lean-property`) and seven drivers that run the Rust beside the Lean definitions, each with a Rust harness on a line protocol:
 
 | driver | harness | what it compares |
 | --- | --- | --- |
-| `lake exe wire-property` | `scripts/wire-diff` | the wire encoding, Lean and Rust, on generated proofs and mutations |
 | `lake exe rust-property` | `scripts/rust-property` | fields, multilinear helpers, Keccak, the streamed hasher, the prover's sponge |
 | `lake exe zkdsl-property` | `scripts/zkdsl-property`, `scripts/rust-verifier-cli` | the zkDSL compiler and both provers on generated programs; the Lean and the Rust verifier on their proofs |
-| `lake exe scheme-property` | `scripts/scheme-property` | leanSPHINCS and leanXMSS, the Rust against the statement's, and the leanXMSS signer's cache |
+| `lake exe scheme-property` | `scripts/scheme-property` | leanSPHINCS and leanXMSS, the Rust against the statement's, the leanXMSS key pruned to twelve leaves |
 | `lake exe da-property` | `scripts/da-property` | LeanDA's codewords, commitments and cell openings against the statement's |
 | `lake exe agg-property` | `scripts/agg-property` | the aggregation through the public API: which claims a proof verifies for, bad children, altered signatures |
 | `lake exe guest-property` | `scripts/guest-property` | the recursion guest on honest witnesses with one hint word changed, or two |
@@ -25,6 +24,18 @@ lake exe rust-property scripts/rust-property/target/release/leanvm-rust-property
 ```
 
 Each driver's docstring gives its own commands. A failing check prints the smallest input found, what each side answered, and a line `recheck SIZE ⟨A, B⟩`: the size and seed of that one case. Every run draws a fresh seed, so a finding below gives the check to run and the input to expect, not a seed.
+
+## What `main` removed or changed, and the tests that followed
+
+The suite was rebased onto `b55aa8f1cd` (2026-12-11). A test whose subject is gone is gone too, and one whose subject changed follows it:
+
+- **The wire encoding** (`crates/verifier/src/wire.rs`, `LeanVM/Wire/`, `cli/WireDiff.lean`, `scripts/wire-diff`), in `efe5a080c1`, "proofs as bytes, with pruned Merkle openings". A proof is now its bytes, and only the verifier reads them, the Rust one through a private module. So `wire-property` is removed: there is no decoder to set beside another, and nothing re-encodes. A proof's bytes altered still go to both verifiers in `zkdsl-property`'s third check.
+- **The drivers' sequential readers** (`readLE`, `readK`, `readDigest`, `readCounted`, `readPhases`, `phasesBytes`) and the stream's `decodeScalars`, in the same commit. With them went `Property/Stream.lean`, six properties of `Readers.lean` and two of `Files.lean`. The comparison of two independent readers moved to the bytecode's: `wordsOfBytes` beside `decodeWords`.
+- **Code run while a file is elaborated**, in `9173e7c6b3`: `tools/escape-scan.py` allows none in a test, and the files of `Property/` ran their checks so. `lake exe lean-property` runs them compiled (`cli/LeanProperty.lean`).
+- **`index_mle` of the prover trees**, in `fbb6ef4d87` (stable) and `a57fa4f7c8` (experimental): `rust-property`'s check of it. The verifier's is in a private module.
+- **leanXMSS's bottom-tree cache and `prepare`**, in `2af6d8f490`, "leanXMSS is one tree of height 32": `scheme-property`'s state machine of the signer. `key_gen` now hashes all `2^32` one-time keys, so the drivers sign with keys pruned to a short range of leaf indices (`LeanXmssExpandedSecretKey::pruned`), which verify as any other.
+- **The unread half of a `merkle_children` level**, in `efe5a080c1`: `guest-property`'s rule for it (2 below).
+- **`OutputClaims::Only` on lists that are not strictly sorted**: sorted by the aggregation before `cb7f754373`, refused since (`InvalidInput`). `agg-property`'s model follows: every mode asks in the API's order, which the harness has from the keys, but the one that keeps the model's order and repeats claims, and that one must be refused unless its lists are strictly sorted already. The old model failed at the 43rd random sequence, shrunk to one step: two leanXMSS signatures of one signer, declared as `0:1,0:0`.
 
 ## 1. `mle_eval_par` of the experimental tree panics below three variables (not reachable; fixed)
 
@@ -53,21 +64,20 @@ Fixed on `main` in `b37b369ce`, "fix: experimental mle_eval_par returns zero on 
 - **Where**: `guests/lean_ethereum.py`, the hints of a node with children.
 - **What**: with one word of one hint changed, the guest refuses, except in words it never reads, where it accepts any value:
   - the tail of `stream` past a child's proof;
-  - the half of each `merkle_children` pair on the path's own side (`walk_window` hashes the running node with the other half);
   - the `merkle_caps` nodes under a node `merkle_cap_active` leaves inactive, and node 0's two words;
-  - flags 0 and 1 of `merkle_cap_active`;
+  - flags 0 and 1 of `merkle_cap_active`, and the flag of a cap leaf no path reaches under a hashed parent (zero in an honest witness);
   - the pull side's slots of `block_group_order` ("pull's slots go unread").
 
-  And an active cap node's flag may be any nonzero `K` word, since it is only compared with zero.
-- **See it**: `lake exe guest-property`; `cli/GuestProperty.lean` states each of these as the rule it checks in place of refusal, so the run passes, and any other accepted word fails it. By hand, after `capture parent`, `flip 17 0 2 1` (a flag from 1 to 3) answers `accepted` and `flip 17 0 2 0` (to 0) `refused`; the stream numbers are the order `capture` prints.
+  And an active cap node's flag may be any nonzero `K` word, since it is only compared with zero. `merkle_children` is no longer among them: since `efe5a080c1` it hints the sibling alone, two words a level, and a bit flipped in each of the parent's 9,504 words is refused every time.
+- **See it**: `lake exe guest-property`; `cli/GuestProperty.lean` states each of these as the rule it checks in place of refusal, so the run passes, and any other accepted word fails it. By hand, after `capture parent`, `flip 19 0 2 1` (a flag from 1 to 3) answers `accepted` and `flip 19 0 2 0` (to 0) `refused`; the stream numbers are the order `capture` prints.
 - **Is it a bug?** Not that reading shows. An unread word constrains nothing because nothing depends on it, and a nonzero flag is the same witness written otherwise: a proof exists for the same claims either way. In the signature and blob nodes no changed word is accepted at all.
-- **Already known**: the `fuzzing` branch's `guest-forge` target found the same cells. Its `crates/fuzz/suppressions.txt` lists `block_group_order`, `merkle_children`, `merkle_cap_active` and `merkle_caps` for the same reasons, and it leaves a child stream's padding alone as documented unread. It also lists `child_mono` and `da_pick`, which this driver's nodes never exercise. The two tools were written apart and agree.
+- **Already known**: the `fuzzing` branch's `guest-forge` target found the same cells. Its `crates/fuzz/suppressions.txt` lists `block_group_order`, `merkle_cap_active` and `merkle_caps` for the same reasons, and `merkle_children` as it was before the pruned openings, and it leaves a child stream's padding alone as documented unread. It also lists `child_mono` and `da_pick`, which this driver's nodes never exercise. The two tools were written apart and agree.
 - **Worth doing**: nothing required. Pinning the flag to 1 would make the witness canonical.
 
 ### Two words changed at once (no bug found)
 
 - **What**: one word at a time does not find two hints that are free only together. So a second check changes two words of two hints at once (a `change2` line in `scripts/guest-property`) and requires that the guest accept the pair only when each word alone is free. A pair accepted while one of its words alone is refused would be a check a second change bypasses. That never happened: a read word stays read whatever the other change, and two free words stay free.
-- **See it**: `lake exe guest-property`; the check "two words changed together" runs beside the one-word one. By hand, after `capture parent`, `change2 0 0 0 16 1 0 1 0 0 1` (a no-op `meta` word and a free `merkle_caps` word) answers `accepted`, and `change2 15 0 0 15 0 2 1 0 1 0` (a read `merkle_children` word and a free one) `refused`.
+- **See it**: `lake exe guest-property`; the check "two words changed together" runs beside the one-word one. By hand, after `capture parent`, `change2 0 0 0 18 1 0 1 0 0 1` (a no-op `meta` word and a free `merkle_caps` word) answers `accepted`, and `change2 17 0 0 18 1 0 1 0 0 1` (a read `merkle_children` word and that free one) `refused`.
 - **Is it a bug?** No.
 
 Neither check is a proof: a run `cpu::execute` refuses is not thereby one no trace exists for, and the guest is reached only with witnesses derived from honest ones.
@@ -75,7 +85,7 @@ Neither check is a proof: a run `cpu::execute` refuses is not thereby one no tra
 ## 3. Vector kernels and `mle_eval_par` on non-multiple-of-8 lengths (no reachable bug)
 
 - **Where**: `mle_eval_par` in both prover trees (`crates/stable_prover/.../multilinear.rs` and `crates/experimental_prover/.../multilinear.rs`), and the x4, x8 and f128x8 kernels behind it.
-- **What**: the mle property only generates table lengths `kept * 2 ^ min point 10`, always a multiple of 8, so a non-multiple-of-8 table was untested. By hand both trees panic on such a length: the experimental `assert!(low_vars >= 3 && table.len().is_multiple_of(1 << low_vars))` and the stable `assert!(table.len().is_multiple_of(low.len()))`. A multiple-of-8 but non-power-of-two row count (3072 = 3 * 1024, say) evaluates the same in both trees. The kernels themselves are called only on whole 4- or 8-lane groups, never a partial one: `leaf.rs` asserts a width a multiple of 8, and `gkr.rs` pads a short run with `F128::ONE` (the fold's identity).
+- **What**: the mle property only generates table lengths `kept * 2 ^ min point 10`, always a multiple of 8, so a non-multiple-of-8 table was untested. By hand both trees panic on such a length: the experimental `assert!(low_vars >= 3 && table.len().is_multiple_of(1 << low_vars))` and the stable `assert!(table.len().is_multiple_of(low.len()))`. A multiple-of-8 but non-power-of-two row count (3072 = 3 * 1024, say) evaluates the same in both trees. The kernels themselves are called only on whole 4- or 8-lane groups, never a partial one: `lean_vm_core/src/prover.rs` asserts a width a multiple of 8, and `gkr.rs` pads a short run with `F128::ONE` (the fold's identity).
 - **See it**: `printf 'mle\tx\t1\t100\t1 0 ...' | leanvm-rust-property` (13 coordinates) prints `panic` for both `x` and `s`; `mle\tx\t1\t2048\t...` and `3072` print the same value.
 - **Is it a bug?** No reachable one. A non-multiple-of-8 table is refused by both trees, and the callers (leaf columns of `2^kappa`, ood points of at least 16 coordinates) never pass one.
 - **Worth doing**: nothing required; say the precondition in the stable tree's doc comment as the experimental's does.
@@ -88,28 +98,26 @@ Neither check is a proof: a run `cpu::execute` refuses is not thereby one no tra
 
 ## What agreed, and at how many cases
 
-No disagreement but the first finding's, at these counts (2026-11-17 and 2026-11-18, x86-64 with AVX-512):
+No disagreement, at these counts on `b55aa8f1cd` (2026-12-11, x86-64 with AVX-512). Before the rebase the checks ran at counts of this order, up to 10,000 zkDSL programs (2026-11-17 and 2026-11-18).
 
 | check | cases |
 | --- | --- |
-| wire encoding, Lean and Rust, random sequences of mutations | 100,000 sequences |
 | fields `K`, `E` in the verifier and both prover trees; batched products | 3,000 each |
-| `eq_eval`, `eq_table`, `poly_eval`, `mle_eval`, `mle_eval_par`, powers, indices, `fold`, `dot` | 3,000 each |
+| `eq_eval`, `eq_table`, `poly_eval`, `mle_eval`, `mle_eval_par`, powers, `fold`, `dot` | 3,000 each |
 | Keccak-f[1600] one and many states, Keccak-256 at once and batched | 3,000 each |
 | streamed `Hasher`, prover's `FiatShamirState` with grind (state machines) | 3,000 sequences each |
 | the vector kernels: `x8`, `f128x8`, the bit folds, the stable lanes, the word products, the byte operations | 1,000 each |
 | leanSPHINCS: signs what verifies; verdicts on altered inputs | 300 each |
-| leanXMSS: verdicts on altered inputs; the signer over 12 bottom trees | 300; 31 sequences |
+| leanXMSS, a key of twelve leaves: signs what verifies, the same each time; verdicts on altered inputs | 300 each |
 | LeanDA: codewords, commitments, openings altered or not | 20; 6; 20 |
-| zkDSL programs: published words, refusal of another input, same proof in both trees | 10,000 programs |
-| zkDSL programs with a statement that cannot hold | 10,000 programs |
-| zkDSL programs with the later kinds: multi-block `keccak_cells`, `cap=`, `pad_tail=`, `StackBuf` calls, hints, recursion | 400 programs |
-| the Lean and the Rust verifier on generated programs' proofs, altered or not | 301 proofs |
-| aggregation: own claims and no others, bytes, tampering, bad children, forged signatures | 300 sequences |
-| aggregation asked to prove only part of its claims (`OutputClaims::Only`) | 500 sequences |
+| zkDSL programs: published words, refusal of another input, same proof in both trees | 2,000 programs |
+| zkDSL programs with a statement that cannot hold | 2,000 programs |
+| the Lean and the Rust verifier on generated programs' proofs, altered or not | 401 proofs |
+| aggregation: own claims and no others, part of them (`OutputClaims::Only`), bytes, tampering, bad children, forged signatures | 300 sequences |
 | a signature, message or key with one byte changed, given to `aggregate` | 300 |
 | the guest on a witness with one hint word changed, five kinds of node | 4,000 each |
-| the guest on two words changed at once, five kinds of node | 1,000 each |
+| the guest on two words changed at once, five kinds of node | 4,000 each |
+| Lean alone: the drivers' readers of test cases, the verifier's files, the sponge against its queue | 1,000 each |
 
 ## What is not covered
 
@@ -117,6 +125,8 @@ No disagreement but the first finding's, at these counts (2026-11-17 and 2026-11
 - The experimental `x4` arm: it needs AVX2 without AVX-512, and the machine these ran on compiles the AVX-512 arms. `kernel-property`'s first check pins the arms it tested, so a run on another CPU says so.
 - A malicious prover. The drivers alter proofs, signatures and hints that an honest run produced; they do not forge transcript messages, edit the committed witness, or build a prover that skips `cpu::execute`. The `fuzzing` branch does.
 - A bytecode table that encodes no program: the drivers reach the verifiers only with programs the compiler made.
+- A proof's bytes apart from a whole proof. The Rust reader of a pruned opening is private to the verifier, so the writer (`fiat_shamir_prover::merkle::open`) and the statement's reader (`openWith`) are set beside each other only by the two verifiers, on whole proofs.
+- The leanXMSS key of the specification, over all `2^32` leaves: every key here is pruned.
 
 ## What the drivers got wrong first
 
@@ -124,3 +134,5 @@ A failing run is usually the test. Each of these was a bug in a driver's first d
 
 - `kernel-property`'s oracles, in five places: the interleave's second half, the bit fold's byte index, a shift that wraps at 64 in Lean and not in the hardware, the bit transpose's byte order, and a line that sent short rows to a full-block fold.
 - `agg-property`'s model of `OutputClaims::Only`, in three places.
+
+One lasted until 2026-12-11. `agg-property` expected a proof to be refused for its two claim lists exchanged, unless both were empty. But a list's numbers name its own scheme's keys, so two lists of the same numbers, exchanged, are the proof's own claims, and it verifies. The 285th random sequence found it, shrunk to a proof of `0:1,1:2` under both schemes. The model now expects refusal only when the exchanged lists differ from the proof's: by hand, `node - 0:1 0:2 -` then `verify 0 0:2 0:1 - sorted` (tabs between the fields) prints `false`, and `verify 0 0:1 0:2 - sorted` `true`.
