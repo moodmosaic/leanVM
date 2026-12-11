@@ -7,8 +7,8 @@
 //!     skeygen SEED             leanSPHINCS: the public key
 //!     ssign SEED MESSAGE       the signature
 //!     sverify KEY MESSAGE SIG  `true` or `false`
-//!     xkeygen SEED             leanXMSS: the public key; the expanded secret key is kept
-//!     xprepare LEAF            build and cache the bottom tree of a leaf, in the kept key
+//!     xkeygen SEED FIRST LAST  leanXMSS: the public key of the key pruned to the leaf indices
+//!                              FIRST to LAST; the expanded secret key is kept
 //!     xsign MESSAGE LEAF       the signature at a leaf, with the kept key
 //!     xverify KEY MESSAGE SIG  `true` or `false`
 //!
@@ -44,14 +44,13 @@ fn run(key: &mut Option<lean_xmss::LeanXmssExpandedSecretKey>, line: &[&str]) ->
             let signature = lean_sphincs::LeanSphincsSignature::from_bytes(&fixed(signature)?);
             lean_sphincs::verify(&public, &fixed(message)?, &signature).to_string()
         }
-        ["xkeygen", seed] => {
-            let (secret, public) = lean_xmss::key_gen(&fixed(seed)?);
+        ["xkeygen", seed, first, last] => {
+            let leaf = |s: &str| s.parse::<lean_xmss::LeafIndex>().map_err(|_| "not a leaf");
+            let secret = lean_xmss::LeanXmssExpandedSecretKey::pruned(&fixed(seed)?, leaf(first)?..=leaf(last)?)
+                .ok_or("an empty range")?;
+            let public = secret.public_key();
             *key = Some(secret);
             hex(&public.to_bytes())
-        }
-        ["xprepare", leaf] => {
-            key.as_ref().ok_or("no key")?.prepare(leaf.parse().map_err(|_| "not a leaf")?);
-            "ok".into()
         }
         ["xsign", message, leaf] => {
             let leaf = leaf.parse().map_err(|_| "not a leaf")?;

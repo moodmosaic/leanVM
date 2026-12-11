@@ -2,7 +2,7 @@
 # `lake exe scheme-property` (cli/SchemeProperty.lean) can set their verdicts beside those of the
 # statement's schemes on generated keys, messages and altered signatures.
 #
-# leanVM is this repository (`../../../..`), as for `wire-diff`; `Cargo.lock` is its.
+# leanVM is this repository (`../../../..`); `Cargo.lock` is its.
 [package]
 name = "leanvm-scheme-property"
 version = "0.0.0"
