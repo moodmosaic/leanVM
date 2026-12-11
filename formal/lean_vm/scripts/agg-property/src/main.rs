@@ -11,7 +11,10 @@
 //!                                          none), with every covered claim as output: `ok N`
 //!     node-only CHILDREN SPHINCS XMSS BLOB S X D   the same, but with exactly the claims S, X, D
 //!                                          declared (each list as given: an order and repeats are
-//!                                          the caller's), D the blob's root or `-`: `ok N`
+//!                                          the caller's, and the API refuses a list that is not
+//!                                          strictly sorted), D the blob's root or `-`: `ok N`
+//!     sorted S X                           the two lists as the API orders claims, repeats
+//!                                          dropped: `s=k:m,...;x=k:m,...`
 //!     claims N                               proof N's claims as the API returned them, in order,
 //!                                          and whether both lists are strictly sorted as the
 //!                                          API orders claims: `s=k:m,...;x=k:m,...;sorted=B`
@@ -61,6 +64,17 @@ fn pairs(s: &str) -> Result<Pairs, String> {
             Ok((k.parse().map_err(|_| "not a signer")?, m.parse().map_err(|_| "not a message")?))
         })
         .collect()
+}
+
+fn list(pairs: &[(u8, u8)]) -> String {
+    pairs.iter().map(|&(k, m)| format!("{k}:{m}")).collect::<Vec<_>>().join(",")
+}
+
+/// Claims, each with its pair of numbers, as the API orders them: by key, then by message. Repeats are dropped.
+fn in_order<C: Ord>(mut claims: Vec<(C, (u8, u8))>) -> Pairs {
+    claims.sort();
+    claims.dedup();
+    claims.into_iter().map(|(_, pair)| pair).collect()
 }
 
 fn blob(s: &str) -> Result<Option<lean_da::BlobMatrix>, String> {
@@ -121,8 +135,16 @@ impl Session {
 }
 
 impl Session {
+    /// Signer `k`'s key, pruned to the leaf indices a message's number can be: the specification's
+    /// key (`lean_xmss::key_gen`) hashes all `2^32` one-time keys.
     fn xmss_key(&mut self, k: u8) -> &(lean_xmss::LeanXmssExpandedSecretKey, lean_xmss::LeanXmssPublicKey) {
-        self.xmss.entry(k).or_insert_with(|| lean_xmss::key_gen(&[k; lean_xmss::SECRET_KEY_LEN]))
+        self.xmss.entry(k).or_insert_with(|| {
+            let seed = [k; lean_xmss::SECRET_KEY_LEN];
+            let secret = lean_xmss::LeanXmssExpandedSecretKey::pruned(&seed, 0..=u8::MAX.into())
+                .expect("a range that is not empty");
+            let public = secret.public_key();
+            (secret, public)
+        })
     }
 
     fn claims(&mut self, sphincs: &Pairs, xmss: &Pairs, da: &str, sorted: bool) -> Result<AggregateClaims, String> {
@@ -150,10 +172,12 @@ impl Session {
                 let declare = self.claims(&pairs(d_s)?, &pairs(d_x)?, d_d, false)?;
                 self.node(children, sphincs, xmss, da, Some(declare))?
             }
+            ["sorted", sphincs, xmss] => {
+                let s = pairs(sphincs)?.into_iter().map(|(k, m)| ((lean_sphincs::key_gen(&[k; 32]), [m; 32]), (k, m)));
+                let x = pairs(xmss)?.into_iter().map(|(k, m)| ((self.xmss_key(k).1, [m; 32]), (k, m)));
+                format!("s={};x={}", list(&in_order(s.collect())), list(&in_order(x.collect())))
+            }
             ["claims", n] => {
-                let list = |pairs: &[(u8, u8)]| {
-                    pairs.iter().map(|&(k, m)| format!("{k}:{m}")).collect::<Vec<_>>().join(",")
-                };
                 let n: usize = n.parse().map_err(|_| "not a proof")?;
                 let (claims, _) = self.proofs.get(n).ok_or("no such proof")?;
                 // A signer's number is the seed of its key's 32 bytes; the message's is its own
