@@ -1,5 +1,5 @@
 import Hedgehog
-import Statement.LeanVmVerifier
+import Statement.Field
 
 /-!
 # The vector kernels against the Lean definitions, on generated inputs
@@ -97,7 +97,7 @@ def gen8W : Gen (List UInt64) := Gen.list (.singleton 8) genLane
 def genRow : Gen (List UInt8) := Gen.list (.singleton 8) genByte
 
 /-- `n` rows. -/
-def genRows (n : ℕ) : Gen (List (List UInt8)) := Gen.list (.singleton n) genRow
+def genRows (n : Nat) : Gen (List (List UInt8)) := Gen.list (.singleton n) genRow
 
 /-! ## The oracles, in the Lean definitions -/
 
@@ -111,7 +111,7 @@ def clmul (a b : UInt64) : UInt64 × UInt64 :=
   (lo, hi)
 
 /-- The set bits of a word's low eight, as indices. -/
-def lowBits (b : UInt64) : List ℕ :=
+def lowBits (b : UInt64) : List Nat :=
   (List.range 8).filter (fun s ↦ b.toNat.testBit s)
 
 /-- A byte through a GF(2)-linear map: the images of its set bits, added. -/
@@ -123,7 +123,7 @@ def fieldImage (images : List UInt64) (v : UInt64) : UInt64 :=
   (List.range 16).filter (fun s ↦ v.toNat.testBit s) |>.foldl (fun acc s ↦ acc ^^^ images[s]!) 0
 
 /-- `x`'s `n`-th byte, `n < 8`. -/
-def byteOf (w : UInt64) (n : ℕ) : UInt64 := (w >>> (8 * n).toUInt64) &&& 255
+def byteOf (w : UInt64) (n : Nat) : UInt64 := (w >>> (8 * n).toUInt64) &&& 255
 
 /-- The bit transpose: word `w`'s bit `8·c + k` is `x[k]`'s bit `8·w + c`, the 8 by 64 matrix
 transposed, byte `n`'s bit `k` to byte `k`'s bit `n`. -/
@@ -142,7 +142,7 @@ def transposeWords (rows : List (List UInt64)) : List UInt64 :=
 `n`, the word as low then high. -/
 def transposeBytes (rows : List (List UInt64)) : List (UInt64 × UInt64) :=
   (List.range 64).map fun n ↦
-    let byteB (b : ℕ) : UInt64 := byteOf ((rows[b]!)[n / 8]!) (n % 8)
+    let byteB (b : Nat) : UInt64 := byteOf ((rows[b]!)[n / 8]!) (n % 8)
     let half (lo : Bool) : UInt64 :=
       (List.range 8).map (fun b' ↦
         ((byteB ((if lo then 0 else 8) + b')).toNat * 256 ^ b').toUInt64)
