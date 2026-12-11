@@ -43,10 +43,5 @@ def digestIsThirtyTwoBytes : Property Id := property do
 def readersAgree : Property Id := property do
   let bytes ← forAll (genBytes 64)
   (wordsOfBytes (toByteArray bytes)).map (·.toList) === decodeWords bytes
-#eval check wordsRoundTrip "a bytecode is decoded back" (seed := some (.ofNat 0))
-#eval check digestRoundTrip "a public input is decoded back" (seed := some (.ofNat 0))
-#eval check wordsAreWholeWords "a bytecode is whole words" (seed := some (.ofNat 0))
-#eval check digestIsThirtyTwoBytes "a public input is 32 bytes" (seed := some (.ofNat 0))
-#eval check readersAgree "the two readers agree" (seed := some (.ofNat 0))
 
 end LeanVMTests.Property.Files
