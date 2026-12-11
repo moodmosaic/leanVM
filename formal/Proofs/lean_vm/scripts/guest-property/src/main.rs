@@ -51,7 +51,7 @@ impl isa::Prover for Capture {
         witness: &[(String, Vec<Vec<E>>)],
         public_input: [E; 2],
         log_inv_rate: usize,
-    ) -> Result<(verifier::Proof, isa::Stats), String> {
+    ) -> Result<(Vec<u8>, isa::Stats), String> {
         *CAPTURED.lock().unwrap() = Some((witness.to_vec(), public_input));
         StableProver::prove(program, witness, public_input, log_inv_rate)
     }
@@ -80,8 +80,9 @@ fn leaf(k: u8, sphincs: bool, xmss: bool, blob: bool) -> Result<Node, String> {
         Vec::new()
     };
     let raw_xmss = if xmss {
-        let (secret, public) = lean_xmss::key_gen(&[k; 32]);
-        vec![(public, message, lean_xmss::sign(&secret, &message, 7))]
+        // The specification's key hashes all `2^32` one-time keys: this one holds the leaf it signs at.
+        let secret = lean_xmss::LeanXmssExpandedSecretKey::pruned(&[k; 32], 7..=7).ok_or("no key")?;
+        vec![(secret.public_key(), message, lean_xmss::sign(&secret, &message, 7))]
     } else {
         Vec::new()
     };
