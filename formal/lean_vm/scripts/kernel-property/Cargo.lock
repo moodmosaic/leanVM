@@ -27,13 +27,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "isa"
-version = "0.1.0"
-dependencies = [
- "verifier",
-]
-
-[[package]]
 name = "keccak256"
 version = "0.1.0"
 
@@ -60,9 +53,9 @@ name = "stable_primitives"
 version = "0.1.0"
 dependencies = [
  "fiat_shamir_prover",
- "isa",
  "keccak256",
  "stable_parallel",
+ "verifier",
 ]
 
 [[package]]
