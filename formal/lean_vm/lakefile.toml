@@ -249,6 +249,13 @@ name = "kernel-property"
 root = "KernelProperty"
 srcDir = "cli"
 
+# The properties that have no Rust side (tests/LeanVMTests/Property/: the drivers' readers, the
+# verifier's files, the sponge's queue), compiled (cli/LeanProperty.lean); not a default target.
+[[lean_exe]]
+name = "lean-property"
+root = "LeanProperty"
+srcDir = "cli"
+
 # The tests' runs too slow for the interpreter, compiled (cli/TestRuns.lean, `LeanVMTests/Runs.lean`):
 # check-all runs it, under `lake env` (it reads the guest's core data from its `.olean`), after
 # `lake test`.

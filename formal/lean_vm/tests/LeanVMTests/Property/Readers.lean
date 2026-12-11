@@ -26,7 +26,5 @@ def bitsOfBytes : Property Id := property do
   let width ← forAll (Gen.nat (.linear 0 128))
   let bits := bitsLE width bytes
   ensure ((List.range width).all fun i ↦ bits.getLsbD i == (bytes.getD (i / 8) 0).testBit (i % 8))
-#eval check hexDigits "hexadecimal digits" (seed := some (.ofNat 0))
-#eval check bitsOfBytes "bits of bytes" (seed := some (.ofNat 0))
 
 end LeanVMTests.Property.Readers

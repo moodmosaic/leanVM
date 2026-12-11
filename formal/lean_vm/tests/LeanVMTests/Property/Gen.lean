@@ -10,9 +10,8 @@ the readers and decoders of the command-line drivers and of the verifier's files
 carries its shrinks (lean-hedgehog), so a failure is reported on a small input: a word shrinks to
 `0`, a list to fewer and smaller elements.
 
-A property is checked while its file compiles, by `check p name (seed := some (.ofNat 0))`: a
-property that fails is an error, with its counterexample, and the fixed seed makes every build
-check the same cases.
+`lake exe lean-property` runs the properties (`cli/LeanProperty.lean`), each on a fresh seed: a
+property that fails prints its counterexample and the size and seed that give that case again.
 -/
 
 namespace LeanVMTests.Property
