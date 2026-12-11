@@ -4,7 +4,7 @@
 # the stable tree's lanes, carry-less word products and byte operations, as compiled for this
 # machine's CPU.
 #
-# leanVM is this repository (`../../../..`), as for `wire-diff`; `Cargo.lock` is its.
+# leanVM is this repository (`../../../..`); `Cargo.lock` is its.
 [package]
 name = "leanvm-kernel-property"
 version = "0.0.0"
