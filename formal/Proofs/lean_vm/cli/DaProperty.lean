@@ -22,7 +22,7 @@ encodes and commits to blobs this driver generates (lean-hedgehog), and then
     lake exe da-property             # 20 cases of each; a commitment hashes megabytes in Lean
 -/
 
-open Hedgehog LeanVM.Parameters LeanVM.Semantics LeanDa
+open Hedgehog LeanVM.Parameters LeanVM.Semantics LeanVM.Protocol LeanVM.Protocol.KeccakHash LeanDa
 
 namespace DaProperty
 
@@ -53,14 +53,14 @@ def mix (seed blob k : UInt64) : UInt64 :=
   ((w <<< 23) ||| (w >>> 41)) ^^^ k
 
 /-- Symbol `s` of blob `blob`: two words below `limit`, zero from it on. -/
-def symbol (seed : UInt64) (limit blob s : ℕ) : E :=
+def symbol (seed : UInt64) (limit blob s : Nat) : E :=
   if s < limit then
     E.ofLimbs (K.ofLane (mix seed (UInt64.ofNat blob) (UInt64.ofNat (2 * s))))
       (K.ofLane (mix seed (UInt64.ofNat blob) (UInt64.ofNat (2 * s + 1))))
   else 0
 
 /-- The little-endian lane at an offset. -/
-def laneAt (bytes : ByteArray) (offset : ℕ) : UInt64 :=
+def laneAt (bytes : ByteArray) (offset : Nat) : UInt64 :=
   (List.range 8).foldr (fun k acc ↦ acc * 256 + (bytes.get! (offset + k)).toUInt64) 0
 
 /-- The symbols of bytes, sixteen a symbol: limb `0`, then limb `1`. -/
@@ -68,7 +68,7 @@ def symbolsOf (bytes : ByteArray) : Array E :=
   Array.ofFn (n := bytes.size / 16) fun i ↦
     E.ofLimbs (K.ofLane (laneAt bytes (16 * i.val))) (K.ofLane (laneAt bytes (16 * i.val + 8)))
 
-def hexDigit (c : Char) : ℕ :=
+def hexDigit (c : Char) : Nat :=
   if c.isDigit then c.toNat - '0'.toNat else c.toNat - 'a'.toNat + 10
 
 /-- The bytes of a hexadecimal string. -/
@@ -83,9 +83,9 @@ def hex (bytes : ByteArray) : String :=
     let digits := Nat.toDigits 16 b.toNat
     String.ofList (if digits.length = 1 then '0' :: digits else digits))
 
-/-- 32 bytes as the statement's digest. -/
-def digestOf (bytes : ByteArray) (offset : ℕ := 0) : Vector UInt8 32 :=
-  Vector.ofFn fun i : Fin 32 ↦ bytes.get! (offset + i.val)
+/-- 32 bytes as the statement's digest: four little-endian words. -/
+def digestOf (bytes : ByteArray) (offset : Nat := 0) : Digest256 :=
+  Vector.ofFn fun i : Fin 4 ↦ laneAt bytes (offset + 8 * i.val)
 
 /-! ## The membership test -/
 
@@ -104,7 +104,7 @@ def member (tables : Array (Array K)) (z : E) (row : Array E) : Bool :=
   let powers := (List.range 13).foldl (fun zs _ ↦ zs.push (zs.back! * zs.back!)) #[z]
   let sum := (List.range (2 ^ 14)).foldl (fun acc b ↦
     let weight := (List.range 13).foldl
-      (fun weight j ↦ weight * (1 + powers[j]! * ofK ((tables[j]!)[b]!))) (1 : E)
+      (fun weight j ↦ weight * ((1 : E) + powers[j]! * ofK ((tables[j]!)[b]!))) (1 : E)
     acc + weight * row[b]!) (0 : E)
   sum == 0
 
@@ -117,11 +117,11 @@ def genLane : Gen UInt64 :=
 def genE : Gen E := Gen.zipWith (fun a b ↦ E.ofLimbs (K.ofLane a) (K.ofLane b)) genLane genLane
 
 /-- How much of a blob is not zero: none of it, a few symbols, or all. -/
-def genLimit : Gen ℕ :=
+def genLimit : Gen Nat :=
   Gen.choice [Gen.nat (.constant 0 3), Gen.nat (.linear 0 8192), pure 8192]
 
 /-- The rows of the kept matrix, read from the files the Rust writes. -/
-def rows (rust : Driver) (dir : System.FilePath) (count : ℕ) : TestT IO (Array (Array E)) := do
+def rows (rust : Driver) (dir : System.FilePath) (count : Nat) : TestT IO (Array (Array E)) := do
   let mut out := #[]
   for i in [0:count] do
     let file := (dir / s!"row{i}.bin").toString
@@ -137,7 +137,7 @@ def codewords (rust : Driver) (tables : Array (Array K)) (dir : System.FilePath)
   let seed ← forAll genLane
   let limit ← forAll genLimit
   let count ← forAll (Gen.nat (.constant 1 3))
-  let z ← forAll genE
+  let z ← forAllWith (fun z ↦ s!"{z.c0.lane} {z.c1.lane}") genE
   pure do
     let root ← rust.ask ["build", toString seed.toNat, toString limit, toString count]
     ensure (root.length == 64) s!"no commitment: {root}"
@@ -159,16 +159,16 @@ def commitments (rust : Driver) (dir : System.FilePath) : Property IO := propert
     let cells : Fin (rows.size * 128) → Cell :=
       fun p s ↦ (rows[p.val / 128]!)[128 * (p.val % 128) + s.val]!
     let digest := commitCells keccakF1600 cells
-    hex ⟨digest.toArray⟩ === root
+    hex ⟨(digestBytes digest).toArray⟩ === root
 
 /-- What of an opening is altered. -/
 inductive Alteration where
-  | root (position : ℕ) (byte : UInt8)
-  | cell (position : ℕ) (byte : UInt8)
-  | path (position : ℕ) (byte : UInt8)
-  | blobs (count : ℕ)
-  | blob (index : ℕ)
-  | column (index : ℕ)
+  | root (position : Nat) (byte : UInt8)
+  | cell (position : Nat) (byte : UInt8)
+  | path (position : Nat) (byte : UInt8)
+  | blobs (count : Nat)
+  | blob (index : Nat)
+  | column (index : Nat)
   deriving Repr
 
 def genAlteration : Gen Alteration := do
@@ -182,12 +182,12 @@ def genAlteration : Gen Alteration := do
 /-- The statement's verdict on an opening, with the crate's refusals of what the statement's types
 leave out: more blobs than `maxRows`, a blob or a column out of range, a cell or a path of another
 length. -/
-def verdict (root : ByteArray) (count blob column : ℕ) (cell path : ByteArray) : Bool :=
+def verdict (root : ByteArray) (count blob column : Nat) (cell path : ByteArray) : Bool :=
   if h : count ≤ maxRows ∧ blob < count ∧ column < 128 ∧ root.size = 32 ∧ cell.size = 2048
       ∧ path.size = 384 then
     let symbols := symbolsOf cell
     Id.run (verifyCellWith (fun s ↦ pure (keccakF1600 s)) count (digestOf root)
-      ⟨128 * blob + column, by omega⟩ (fun s ↦ symbols[s.val]!)
+      (cellPosition ⟨blob, h.2.1⟩ ⟨column, h.2.2.1⟩) (fun s ↦ symbols[s.val]!)
       ⟨(List.range 12).map fun k ↦ digestOf path (32 * k)⟩)
   else false
 
@@ -205,7 +205,7 @@ def openings (rust : Driver) : Property IO := propertyM do
     let (cell, path) := match opening.splitOn " " with
       | [cell, path] => (unhex cell, unhex path)
       | _ => (ByteArray.empty, ByteArray.empty)
-    let ask (root : ByteArray) (count blob column : ℕ) (cell path : ByteArray) :=
+    let ask (root : ByteArray) (count blob column : Nat) (cell path : ByteArray) :=
       rust.ask ["verify", hex root, toString count, toString blob, toString column, hex cell,
         hex path]
     (← ask root count blob column cell path) === "true"
