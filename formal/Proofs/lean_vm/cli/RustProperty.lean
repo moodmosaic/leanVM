@@ -1,5 +1,6 @@
 import Hedgehog
-import Statement.LeanVmVerifier
+import Statement.Verifier.Multilinear
+import Statement.Verifier.Transcript
 
 /-!
 # The Rust primitives against the Lean definitions, on generated inputs
@@ -88,20 +89,20 @@ def genState : Gen KeccakState :=
   (fun ws ↦ Vector.ofFn fun i : Fin 25 ↦ ws.getD i.val 0) <$> Gen.list (.singleton 25) genLane
 
 /-- A length around a multiple of the rate, where a sponge changes blocks, or any short one. -/
-def genLength (most : ℕ) : Gen ℕ :=
+def genLength (most : Nat) : Gen Nat :=
   Gen.choice [Gen.nat (.linear 0 most), (fun blocks delta ↦ 136 * blocks + 133 + delta)
     <$> Gen.nat (.constant 0 2) <*> Gen.nat (.constant 0 6)]
 
 /-- Bytes of such a length. -/
-def genBytes (most : ℕ := 300) : Gen (List UInt8) := do
+def genBytes (most : Nat := 300) : Gen (List UInt8) := do
   let n ← genLength most
   Gen.list (.singleton n) genByte
 
 /-! ## The fields -/
 
 /-- `x ^ n` by squaring, on the Lean product. -/
-def power {α : Type} [Mul α] (one x : α) (n : ℕ) : α :=
-  (List.range n.size).foldr (fun i acc ↦ if n.testBit i then acc * acc * x else acc * acc) one
+def power {α : Type} [Mul α] (one x : α) (n : Nat) : α :=
+  (List.range (n.log2 + 1)).foldr (fun i acc ↦ if n.testBit i then acc * acc * x else acc * acc) one
 
 /-- The implementations of the field: the verifier's, the stable prover's, the experimental one's. -/
 def implementations : List String := ["v", "s", "x"]
@@ -187,7 +188,7 @@ def equalityTableInParallel (rust : Driver) : Property IO := propertyM do
 
 /-- The table of seed `seed` cut at `length`, zero after, as the verifier's `multilinearEval` takes
 it. -/
-def tableOf (seed : UInt64) (length count : ℕ) : List E :=
+def tableOf (seed : UInt64) (length count : Nat) : List E :=
   (List.range (2 ^ count)).map fun i ↦
     if i < length then ofK (K.ofLane (tableWord seed (UInt64.ofNat i))) else 0
 
@@ -220,12 +221,11 @@ def multilinearExtensionOfAShortTable (rust : Driver) : Property IO := propertyM
       annotate s!"tree {tree}"
       (← rust.ask (["mle", tree, "0", "0"] ++ point.flatMap eWords)) === scalars [0]
 
-/-- `powers`, `g_powers`, `g_pow`, `index_mle`, `mul_by_g` and `div_by_g`. -/
-def powersAndIndices (rust : Driver) : Property IO := propertyM do
+/-- `powers`, `g_powers`, `g_pow`, `mul_by_g` and `div_by_g`. -/
+def powersOfBothTrees (rust : Driver) : Property IO := propertyM do
   let x ← forAllWith (scalars ∘ List.singleton) genE
   let count ← forAll (Gen.nat (.linear 0 40))
   let exponent ← forAll (Gen.nat (.exponential 0 (2 ^ 40)))
-  let zeta ← forAllWith scalars (Gen.list (.linear 0 12) genE)
   let a ← forAllWith kWord genK
   pure do
     for tree in trees do
@@ -234,7 +234,6 @@ def powersAndIndices (rust : Driver) : Property IO := propertyM do
       (← rust.ask ["gpowers", tree, toString count])
         === " ".intercalate ((List.range count).map fun i ↦ kWord (power 1 g i))
       (← rust.ask ["gpow", tree, toString exponent]) === kWord (power 1 g exponent)
-      (← rust.ask (["indexmle", tree] ++ zeta.flatMap eWords)) === scalars [indexMle zeta]
       (← rust.ask ["mulg", tree, kWord a]) === kWord (g * a)
       (← rust.ask ["divg", tree, kWord a]) === kWord (a * g⁻¹)
 
@@ -321,7 +320,7 @@ inductive Asking where
   /-- Squeeze a challenge. -/
   | sample
   /-- Grind `bits` bits of proof of work. -/
-  | grind (bits : ℕ)
+  | grind (bits : Nat)
   deriving Repr
 
 /-- The model the sequences are generated from: the seeds, and whether a grind's challenge waits (the
@@ -336,10 +335,10 @@ structure Seeded where
 def keccak (state : KeccakState) : Id KeccakState := pure (keccakF1600 state)
 
 /-- A nonce as the scalar the Rust absorbs: the nonce in limb `0`. -/
-def nonceScalar (nonce : ℕ) : E := E.ofLimbs (K.ofLane (UInt64.ofNat nonce)) 0
+def nonceScalar (nonce : Nat) : E := E.ofLimbs (K.ofLane (UInt64.ofNat nonce)) 0
 
 /-- Whether the low `bits` bits of a lane are zero. -/
-def lowBitsZero (bits : ℕ) (w : UInt64) : Bool := w.toNat % 2 ^ bits == 0
+def lowBitsZero (bits : Nat) (w : UInt64) : Bool := w.toNat % 2 ^ bits == 0
 
 /-- The prover's sponge against the statement's, run beside it: the same challenges, and a grind's
 nonce is the least whose proof of work has its low bits zero. -/
@@ -361,7 +360,7 @@ def sponge (rust : Driver) : StateMachine Seeded Asking Sponge IO where
     rust.stdin.putStrLn ("\t".intercalate ("snew" :: (s.iv ++ s.publicInput).map lane))
     rust.stdin.flush
     let _ ← rust.stdout.getLine
-    let digest (ws : List UInt64) : Digest := Vector.ofFn fun i : Fin 4 ↦ ws.getD i.val 0
+    let digest (ws : List UInt64) : Digest256 := Vector.ofFn fun i : Fin 4 ↦ ws.getD i.val 0
     pure ⟨keccakF1600 (seedInput (digest s.iv) (digest s.publicInput)), [], none⟩
   applySut model _ _
     | .observe c0 c1 => do
@@ -380,7 +379,7 @@ def sponge (rust : Driver) : StateMachine Seeded Asking Sponge IO where
         match answer.toNat? with
         | none => failWith s!"no nonce: {answer}"
         | some nonce =>
-          let work (n : ℕ) : UInt64 := (absorbNonce keccak model (nonceScalar n)).1
+          let work (n : Nat) : UInt64 := (absorbNonce keccak model (nonceScalar n)).1
           ensure (lowBitsZero bits (work nonce)) "the nonce's proof of work is not zero"
           ensure ((List.range nonce).all fun n ↦ !lowBitsZero bits (work n))
             "a smaller nonce passes"
@@ -402,7 +401,7 @@ def main (args : List String) : IO UInt32 := do
     ("mle_eval and mle_eval_par of both trees", cases (RustProperty.multilinearExtension rust)),
     ("mle_eval_par of an empty table of fewer than three variables",
       cases (RustProperty.multilinearExtensionOfAShortTable rust)),
-    ("powers and indices of both trees", cases (RustProperty.powersAndIndices rust)),
+    ("powers of both trees", cases (RustProperty.powersOfBothTrees rust)),
     ("the stable tree's fold and dot", cases (RustProperty.foldAndDot rust)),
     ("Keccak-f[1600]", cases (RustProperty.permutation rust)),
     ("Keccak-f[1600], many states", cases (RustProperty.permutationMany rust)),
