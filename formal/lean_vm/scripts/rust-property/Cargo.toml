@@ -3,7 +3,7 @@
 # the fields of the verifier and of both prover trees, Keccak-f[1600] one state and many at a time,
 # Keccak-256 at once, batched and streamed, and the prover's Fiat-Shamir sponge.
 #
-# leanVM is this repository (`../../../..`), as for `wire-diff`; `Cargo.lock` is its.
+# leanVM is this repository (`../../../..`); `Cargo.lock` is its.
 [package]
 name = "leanvm-rust-property"
 version = "0.0.0"
