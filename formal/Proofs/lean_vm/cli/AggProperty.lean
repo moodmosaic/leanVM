@@ -299,7 +299,7 @@ inductive Alteration where
   | dropXmss (position : Nat)
   | addXmss (claim : Claim)
   | setBlob (blob : Option Nat)
-  /-- The two lists exchanged: a leanXMSS claim offered as a leanSPHINCS one. -/
+  /-- The two lists exchanged: each scheme is asked for the other's signers and messages. -/
   | exchange
   deriving Repr
 
@@ -322,12 +322,9 @@ instance : Command VerifyOther Tree Driver IO where
         | .addXmss claim => (node.sphincs, (claim :: node.xmss).eraseDups, node.blob)
         | .setBlob b => (node.sphincs, node.xmss, b)
         | .exchange => (node.xmss.filter (·.1 ≤ 3), node.sphincs.filter (·.1 ≤ 1), node.blob)
+      -- A list's numbers name its own scheme's keys, so exchanged lists are other claims unless
+      -- the two hold the same numbers.
       let same := sameClaims sphincs node.sphincs && sameClaims xmss node.xmss && b == node.blob
-      -- The two schemes' keys of one signer number differ, so exchanged lists are other claims
-      -- unless both are empty.
-      let same := match c.alteration with
-        | .exchange => node.sphincs.isEmpty && node.xmss.isEmpty
-        | _ => same
       (← verifies c.rust node sphincs xmss b) === toString same
       pure tree
   label c := s!"VERIFY-OTHER({c.node}, {reprStr c.alteration})"
@@ -355,8 +352,9 @@ def altered (node : Node) : Alteration → List Claim × List Claim × Option Na
   | .addXmss claim =>
     (node.sphincs, (claim :: node.xmss).eraseDups, node.blob, node.xmss.contains claim)
   | .setBlob b => (node.sphincs, node.xmss, b, b == node.blob)
-  | .exchange => (node.xmss.filter (·.1 ≤ 3), node.sphincs.filter (·.1 ≤ 1), node.blob,
-      node.sphincs.isEmpty && node.xmss.isEmpty)
+  | .exchange =>
+    let (sphincs, xmss) := (node.xmss.filter (·.1 ≤ 3), node.sphincs.filter (·.1 ≤ 1))
+    (sphincs, xmss, node.blob, sameClaims sphincs node.sphincs && sameClaims xmss node.xmss)
 
 instance : Command BadChild Tree Driver IO where
   check _ _ tree := tree.nodes.size != 0
