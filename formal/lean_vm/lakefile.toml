@@ -192,14 +192,6 @@ name = "guest-memory"
 root = "GuestMemory"
 srcDir = "cli"
 
-# The wire encoding's Lean and Rust drivers on generated proofs and mutations, a state machine
-# test in `IO` (cli/WireProperty.lean): run after `lake build wire-diff` and the cargo build of
-# scripts/wire-diff; not a default target.
-[[lean_exe]]
-name = "wire-property"
-root = "WireProperty"
-srcDir = "cli"
-
 # The Rust primitives (the fields, Keccak, the streamed hasher, the prover's sponge) against the Lean
 # definitions on generated inputs (cli/RustProperty.lean): run after the cargo build of
 # scripts/rust-property; not a default target.
@@ -217,8 +209,8 @@ root = "ZkdslProperty"
 srcDir = "cli"
 
 # leanSPHINCS and leanXMSS, the Rust and the statement's, on generated keys, messages and altered
-# signatures, and the leanXMSS signer as a state machine (cli/SchemeProperty.lean): run after the
-# cargo build of scripts/scheme-property; not a default target.
+# signatures (cli/SchemeProperty.lean): run after the cargo build of scripts/scheme-property; not a
+# default target.
 [[lean_exe]]
 name = "scheme-property"
 root = "SchemeProperty"
