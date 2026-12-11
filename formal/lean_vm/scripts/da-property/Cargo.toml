@@ -2,7 +2,7 @@
 # (cli/DaProperty.lean) can check its codewords, commitments and cell openings against the
 # statement's (`Statement/LeanDa.lean`) on generated blobs.
 #
-# leanVM is this repository (`../../../..`), as for `wire-diff`; `Cargo.lock` is its.
+# leanVM is this repository (`../../../..`); `Cargo.lock` is its.
 [package]
 name = "leanvm-da-property"
 version = "0.0.0"
