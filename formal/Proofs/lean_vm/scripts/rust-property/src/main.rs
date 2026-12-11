@@ -20,7 +20,7 @@
 //!     eqeval T n r.. x..       eqtable T r..        eqbig T r..  (`eq_table` against `eq_table_serial`)
 //!     polyeval T point c..     mle T seed len point..
 //!     fold width t e..         dot a.. b..          (the stable tree's)
-//!     powers T n x0 x1         gpowers T n          gpow T i     indexmle T z..
+//!     powers T n x0 x1         gpowers T n          gpow T i
 //!     mulg T a                 divg T a
 //!                              the multilinear helpers of a prover tree `T`, `s` or `x`; `mle` is of
 //!                              the table `table_word(seed, i)`, `i < len`, zero after
@@ -167,7 +167,6 @@ macro_rules! tree {
                 ["powers", n, x0, x1] => out(&field::powers(F128::new(word(x0)?, word(x1)?), word(n)? as usize)),
                 ["gpowers", n] => join(field::g_powers(word(n)? as usize).iter().map(|a| a.0)),
                 ["gpow", i] => field::g_pow(word(i)? as usize).0.to_string(),
-                ["indexmle", rest @ ..] => out(&[field::index_mle(&es(&words(rest)?))]),
                 ["mulg", a] => field::mul_by_g(F64(word(a)?)).0.to_string(),
                 ["divg", a] => field::div_by_g(F64(word(a)?)).0.to_string(),
                 _ => return Err(format!("unknown command: {}", line.join(" "))),
@@ -183,8 +182,8 @@ fn xs(ws: &[u64]) -> Vec<xf::F128> {
     ws.chunks(2).map(|c| xf::F128::new(c[0], c[1])).collect()
 }
 
-const TREE_OPS: [&str; 11] = [
-    "eqeval", "eqtable", "eqbig", "polyeval", "mle", "powers", "gpowers", "gpow", "indexmle", "mulg", "divg",
+const TREE_OPS: [&str; 10] = [
+    "eqeval", "eqtable", "eqbig", "polyeval", "mle", "powers", "gpowers", "gpow", "mulg", "divg",
 ];
 
 fn run(session: &mut Session, line: &[&str]) -> Result<String, String> {
