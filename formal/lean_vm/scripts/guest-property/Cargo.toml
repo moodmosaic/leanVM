@@ -3,7 +3,7 @@
 # prover. The honest witness is captured through the public `isa::Prover` interface, by a prover
 # that records what `aggregation::aggregate` hands it and then proves with the stable one.
 #
-# leanVM is this repository (`../../../..`), as for `wire-diff`; `Cargo.lock` is its.
+# leanVM is this repository (`../../../..`); `Cargo.lock` is its.
 [package]
 name = "leanvm-guest-property"
 version = "0.0.0"
