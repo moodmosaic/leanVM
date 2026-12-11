@@ -19,7 +19,7 @@ and `AggregateProof::verify`) and requires, of every proof it made,
   claim from one level of the recursion to the next;
 * asked to prove only some of its covered claims (`OutputClaims::Only`), it verifies for exactly
   those, not for the covered ones it left out, not for a part of the declared ones, and it
-  refuses a claim its inputs do not cover;
+  refuses a claim its inputs do not cover, and a request whose lists are not strictly sorted;
 * a signature with one byte changed, in any region of it, is aggregated only if the crate's own
   `verify` accepts it: what the aggregation does not check before proving, the guest must refuse.
 
@@ -152,7 +152,7 @@ inductive DeclareMode where
   | subset (da : Bool)
   /-- The covered claims of one scheme, plus one more the inputs do not cover. -/
   | foreign (scheme : Bool) (claim : Claim)
-  /-- A subset, reordered and with repeats. -/
+  /-- A subset in the model's order, with repeats: refused unless its lists are strictly sorted. -/
   | messy
   /-- No blob of its own, and a declared DA root no child has. -/
   | badDa (seed : Nat)
@@ -160,7 +160,9 @@ inductive DeclareMode where
 
 /-- Aggregate some proofs, some signatures and perhaps a blob, and declare which of the covered
 claims the node proves. The returned proof must verify for exactly the declared claims, and for
-no other: not for the covered ones it did not declare, not for a part of the declared ones. -/
+no other: not for the covered ones it did not declare, not for a part of the declared ones. The
+API takes a request whose lists are strictly sorted, by key and then by message, and refuses any
+other; the harness has the keys (`sorted`), and every mode asks in that order but `messy`. -/
 structure AggregateOnly where
   rust : Driver
   children : List Nat
@@ -235,9 +237,20 @@ instance : Command AggregateOnly Tree Driver IO where
     let children := (c.children.filterMap tree.pick).eraseDups
     let (coveredS, coveredX, coveredDa) := coveredOf children c.sphincs c.xmss c.blob
     let (declS, declX, declDa, expectOk) := c.declared tree
+    let (sortedS, sortedX, _) := parseClaims (← c.rust.ask ["sorted", claims declS, claims declX])
+    let (askS, askX) := match c.mode with
+      | .messy => (declS, declX)
+      | _ => (sortedS, sortedX)
     let answer ← c.rust.ask ["node-only",
       if children.isEmpty then "-" else ",".intercalate (children.map (toString ·.id)),
-      claims c.sphincs, claims c.xmss, blob c.blob, claims declS, claims declX, blob declDa]
+      claims c.sphincs, claims c.xmss, blob c.blob, claims askS, claims askX, blob declDa]
+    if askS != sortedS || askX != sortedX then
+      -- Out of order, or with repeats: refused, and for that when nothing else is wrong.
+      ensure (answer.startsWith "error") s!"a node of claims out of order was made: {answer}"
+      if expectOk then
+        answer === "error InvalidInput(\"the requested claim lists are not strictly sorted\")"
+      pure tree
+    else
     unless expectOk do
       ensure (answer.startsWith "error") s!"a node of undeclared claims was made: {answer}"
     if not expectOk then pure tree else
@@ -449,18 +462,16 @@ def aggregation (mode : Mode) (rust : Driver) : Property IO :=
 /-! ## Altered signatures, given to the aggregation -/
 
 /-- A leanSPHINCS signature's regions, each a start and a length: the randomizer, the FORS
-openings, and each layer's counter, chain values and path. -/
+openings, and each layer's counter, chain values and path, the layers' trees of heights 8, 8 and
+10 from the bottom. -/
 def sphincsRegions : List (Nat × Nat) :=
   [(0, 16), (16, 24 * 176)] ++ (List.range 3).flatMap fun layer ↦
     let start := 16 + 24 * 176 + 1156 * layer
-    [(start, 4), (start + 4, 1024), (start + 1028, 128)]
+    [(start, 4), (start + 4, 1024), (start + 1028, if layer = 2 then 160 else 128)]
 
-/-- A leanXMSS signature's regions: the leaf index, and each layer's randomizer, chain values and
+/-- A leanXMSS signature's regions: the leaf index, the randomizer, the chain values and the
 path. -/
-def xmssRegions : List (Nat × Nat) :=
-  (0, 4) :: (List.range 2).flatMap fun layer ↦
-    let start := 4 + 1200 * layer
-    [(start, 16), (start + 16, 928), (start + 944, 256)]
+def xmssRegions : List (Nat × Nat) := [(0, 4), (4, 16), (20, 1024), (1044, 512)]
 
 /-- A signature, its message and its key, one byte of one of them changed, are aggregated exactly
 when the crate's own `verify` accepts them. The aggregation checks little before proving

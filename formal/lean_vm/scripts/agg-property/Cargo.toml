@@ -2,7 +2,7 @@
 # so that `lake exe agg-property` (cli/AggProperty.lean) can build trees of aggregated signatures and
 # blobs and ask which claims each proof verifies for.
 #
-# leanVM is this repository (`../../../..`), as for `wire-diff`; `Cargo.lock` is its.
+# leanVM is this repository (`../../../..`); `Cargo.lock` is its.
 [package]
 name = "leanvm-agg-property"
 version = "0.0.0"
