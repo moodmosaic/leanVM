@@ -5,7 +5,7 @@
 //!     exec T SOURCE p0c0 p0c1 p1c0 p1c1 [W...]     parse, compile and execute
 //!     prove T SOURCE p0c0 p0c1 p1c0 p1c1 [W...]    then prove and verify
 //!     export T SOURCE p0c0 p0c1 p1c0 p1c1 DIR [W...]   then also write `bytecode.bin`,
-//!                                           `public_input.bin` and `proof.wire` in DIR, as the
+//!                                           `public_input.bin` and `proof.bin` in DIR, as the
 //!                                           verifiers' drivers (`leanvm-verify`,
 //!                                           `leanvm-rust-verify`) read them
 //!
@@ -13,7 +13,7 @@
 //! after it the two public-input words' limbs, decimal. Each `W` group is the prover's witness
 //! stream, for a `hint_witness` call: `NAME COUNT LO HI ...`, two limbs a value, the groups in
 //! the order the entries are popped, a name's groups its successive entries. The result is `ok`
-//! (after `prove`, followed by the hexadecimal Keccak-256 of the proof's wire bytes), or the
+//! (after `prove`, followed by the hexadecimal Keccak-256 of the proof's bytes), or the
 //! stage that refused and why: `parse-error`, `compile-panic`, `execute-error`, `prove-error`,
 //! `verify-error`, `panic`.
 
@@ -66,13 +66,13 @@ macro_rules! tree {
                 let table: Vec<u8> = program.stacked_bytecode().iter().flat_map(|w| w.to_le_bytes()).collect();
                 let written = std::fs::write(dir.join("bytecode.bin"), table)
                     .and_then(|()| std::fs::write(dir.join("public_input.bin"), cpu::public_input_bytes(&public)))
-                    .and_then(|()| std::fs::write(dir.join("proof.wire"), proof.to_bytes()));
+                    .and_then(|()| std::fs::write(dir.join("proof.bin"), &proof));
                 if let Err(error) = written {
                     return format!("error {error}");
                 }
             }
             match cpu::verify(program, &public, &proof) {
-                Ok(_) => format!("ok {}", hex(&keccak256::hash(&proof.to_bytes()))),
+                Ok(_) => format!("ok {}", hex(&keccak256::hash(&proof))),
                 Err(error) => format!("verify-error {error:?}").replace('\n', " "),
             }
         }
