@@ -143,6 +143,8 @@ def sphincsSigns (rust : Driver) : Property IO := propertyM do
   let seed ← forAllWith hex gen32
   let message ← forAllWith hex genMessage
   pure do
+    classify "message has a zero byte" (message.contains 0)
+    classify "seed has a zero byte" (seed.contains 0)
     let key ← rust.ask ["skeygen", hex seed]
     let signature ← rust.ask ["ssign", hex seed, hex message]
     (← rust.ask ["sverify", key, hex message, signature]) === "true"
@@ -155,12 +157,18 @@ def sphincsVerdicts (rust : Driver) : Property IO := propertyM do
   let message ← forAllWith hex genMessage
   let alterations ← forAll (Gen.list (.linear 1 3) (genAlteration sphincsRegions))
   pure do
+    let touched (t : Target) := alterations.any (fun a ↦ a.target == t)
+    classify "key altered" (touched .key)
+    classify "message altered" (touched .message)
+    cover 20 "signature altered" (touched .signature)
     let key := alter alterations .key (unhex (← rust.ask ["skeygen", hex seed]))
     let signature :=
       alter alterations .signature (unhex (← rust.ask ["ssign", hex seed, hex message]))
     let message := alter alterations .message message
-    (← rust.ask ["sverify", hex key, hex message, hex signature])
-      === toString (sphincsVerdict key message signature)
+    let verdict := sphincsVerdict key message signature
+    classify "verdict true" verdict
+    classify "verdict false" !verdict
+    (← rust.ask ["sverify", hex key, hex message, hex signature]) === toString verdict
 
 /-! ## leanXMSS -/
 
@@ -185,6 +193,10 @@ def xmssSigns (rust : Driver) (key : String) (leaves : Leaves) : Property IO := 
   let message ← forAllWith hex genMessage
   let leaf ← forAll (genLeaf leaves)
   pure do
+    classify "leaf below the node boundary" (leaf < leaves.first + 6)
+    classify "leaf at or above the node boundary" (leaves.first + 6 ≤ leaf)
+    classify "first leaf of the pruned range" (leaf == leaves.first)
+    classify "last leaf of the pruned range" (leaf == Leaves.last leaves)
     let signature ← rust.ask ["xsign", hex message, toString leaf]
     (← rust.ask ["xverify", key, hex message, signature]) === "true"
     ensure (xmssVerdict (unhex key) message (unhex signature))
@@ -197,12 +209,20 @@ def xmssVerdicts (rust : Driver) (key : String) (leaves : Leaves) : Property IO 
   let leaf ← forAll (genLeaf leaves)
   let alterations ← forAll (Gen.list (.linear 1 3) (genAlteration xmssRegions))
   pure do
+    let touched (t : Target) := alterations.any (fun a ↦ a.target == t)
+    classify "key altered" (touched .key)
+    classify "message altered" (touched .message)
+    cover 20 "signature altered" (touched .signature)
+    classify "leaf below the node boundary" (leaf < leaves.first + 6)
+    classify "leaf at or above the node boundary" (leaves.first + 6 ≤ leaf)
     let signature :=
       alter alterations .signature (unhex (← rust.ask ["xsign", hex message, toString leaf]))
     let key := alter alterations .key (unhex key)
     let message := alter alterations .message message
-    (← rust.ask ["xverify", hex key, hex message, hex signature])
-      === toString (xmssVerdict key message signature)
+    let verdict := xmssVerdict key message signature
+    classify "verdict true" verdict
+    classify "verdict false" !verdict
+    (← rust.ask ["xverify", hex key, hex message, hex signature]) === toString verdict
 
 end SchemeProperty
 
@@ -216,12 +236,14 @@ def main (args : List String) : IO UInt32 := do
   let key ← rust.send
     ["xkeygen", SchemeProperty.hex seed, toString leaves.first, toString leaves.last]
   IO.println s!"leanXMSS key seed {SchemeProperty.hex seed}, leaves {leaves.first} to {leaves.last}"
+  let select ← Selection.fromEnv
   let ok ← checkGroup "the signature schemes, the Rust and the statement's" [
     ("leanSPHINCS signs what verifies", (SchemeProperty.sphincsSigns rust).withTests count),
     ("leanSPHINCS verdicts on altered inputs",
-      (SchemeProperty.sphincsVerdicts rust).withTests count),
+      ((SchemeProperty.sphincsVerdicts rust).withTests count).withCoverFrom 20),
     ("leanXMSS signs what verifies",
       (SchemeProperty.xmssSigns rust key leaves).withTests count),
     ("leanXMSS verdicts on altered inputs",
-      (SchemeProperty.xmssVerdicts rust key leaves).withTests count)]
+      ((SchemeProperty.xmssVerdicts rust key leaves).withTests count).withCoverFrom 20)]
+    (select := select)
   return if ok then 0 else 1

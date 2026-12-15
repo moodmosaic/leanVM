@@ -76,7 +76,8 @@ def hex (bytes : List UInt8) : String :=
 
 /-- A 64-bit word: small ones often, any one otherwise; it shrinks to `0`. -/
 def genLane : Gen UInt64 :=
-  Gen.choice [Gen.integral (.exponential 0 (UInt64.ofNat (2 ^ 64 - 1))),
+  Gen.choice [Gen.integral (.constant 0 3),
+    Gen.integral (.exponential 0 (UInt64.ofNat (2 ^ 64 - 1))),
     Gen.integral (.constant 0 (UInt64.ofNat (2 ^ 64 - 1)))]
 
 def genK : Gen K := K.ofLane <$> genLane
@@ -96,7 +97,7 @@ def genState : Gen KeccakState :=
 /-- A length around a multiple of the rate, where a sponge changes blocks, or any short one. -/
 def genLength (most : Nat) : Gen Nat :=
   Gen.choice [Gen.nat (.linear 0 most), (fun blocks delta ↦ 136 * blocks + 133 + delta)
-    <$> Gen.nat (.constant 0 2) <*> Gen.nat (.constant 0 6)]
+    <$> Gen.nat (.constant 0 4) <*> Gen.nat (.constant 0 6)]
 
 /-- Bytes of such a length. -/
 def genBytes (most : Nat := 300) : Gen (List UInt8) := do
@@ -118,6 +119,10 @@ def fieldK (rust : Driver) : Property IO := propertyM do
   let b ← forAllWith kWord genK
   let n ← forAll genLane
   pure do
+    classify "a is zero" (a.lane == 0)
+    classify "b is zero" (b.lane == 0)
+    classify "n is zero" (n == 0)
+    classify "a or b is small" (a.lane ≤ 3 || b.lane ≤ 3)
     for imp in implementations do
       annotate s!"implementation {imp}"
       (← rust.ask ["kmul", imp, kWord a, kWord b]) === kWord (a * b)
@@ -136,6 +141,11 @@ def fieldE (rust : Driver) : Property IO := propertyM do
   let n ← forAll genLane
   pure do
     let line (z : E) := " ".intercalate (eWords z)
+    classify "x fits in K (top limb zero)" (x.c2.lane == 0)
+    classify "y fits in K (top limb zero)" (y.c2.lane == 0)
+    classify "k is zero" (k.lane == 0)
+    classify "x or y has a nonzero top limb" (x.c2.lane != 0 || y.c2.lane != 0)
+    classify "n is zero" (n == 0)
     for imp in implementations do
       annotate s!"implementation {imp}"
       (← rust.ask (["emul", imp] ++ eWords x ++ eWords y)) === line (x * y)
@@ -151,6 +161,9 @@ def fieldBatches (rust : Driver) : Property IO := propertyM do
   pure do
     let line (zs : List E) := " ".intercalate (zs.flatMap eWords)
     let products := List.zipWith (· * ·) xs ys
+    classify "a zero lane in an input" (xs.any (fun x ↦ x.c0.lane == 0 && x.c1.lane == 0 && x.c2.lane == 0) ||
+      ys.any (fun y ↦ y.c0.lane == 0 && y.c1.lane == 0 && y.c2.lane == 0))
+    classify "a small input lane" (xs.any (fun x ↦ x.c2.lane == 0) || ys.any (fun y ↦ y.c2.lane == 0))
     (← rust.ask (["emul4"] ++ xs.flatMap eWords ++ ys.flatMap eWords)) === line products
     (← rust.ask (["emul2"] ++ (xs.take 2).flatMap eWords ++ (ys.take 2).flatMap eWords))
       === line (products.take 2)
@@ -175,6 +188,11 @@ def equalityAndPolynomials (rust : Driver) : Property IO := propertyM do
   let coefficients ← forAllWith scalars (Gen.list (.linear 0 12) genE)
   let point ← forAllWith (scalars ∘ List.singleton) genE
   pure do
+    classify "empty eq point" r.isEmpty
+    classify "nonempty eq point" !r.isEmpty
+    classify "empty polynomial" coefficients.isEmpty
+    classify "polynomial with at least two terms" (2 ≤ coefficients.length)
+    classify "point fits in K (top limb zero)" (point.c2.lane == 0)
     for tree in trees do
       annotate s!"tree {tree}"
       (← rust.ask (["eqeval", tree, toString r.length] ++ (r ++ x).flatMap eWords))
@@ -187,6 +205,9 @@ def equalityAndPolynomials (rust : Driver) : Property IO := propertyM do
 def equalityTableInParallel (rust : Driver) : Property IO := propertyM do
   let r ← forAllWith scalars (Gen.list (.constant 15 17) genE)
   pure do
+    classify "15 variables (serial side)" (r.length == 15)
+    classify "16 variables (parallel threshold)" (r.length == 16)
+    classify "17 variables (parallel)" (r.length == 17)
     for tree in trees do
       annotate s!"tree {tree}"
       (← rust.ask (["eqbig", tree] ++ r.flatMap eWords)) === "same"
@@ -197,17 +218,34 @@ def tableOf (seed : UInt64) (length count : Nat) : List E :=
   (List.range (2 ^ count)).map fun i ↦
     if i < length then ofK (K.ofLane (tableWord seed (UInt64.ofNat i))) else 0
 
+/-- Whether `n` is a positive power of two. -/
+def isPowerOfTwo (n : Nat) : Bool :=
+  n != 0 && 2 ^ n.log2 == n
+
 /-- `mle_eval`, and `mle_eval_par` on a table cut to whole rows, are the verifier's
 `multilinearEval` of the table, zero after its end. A cut table has at least three variables here;
-`multilinearExtensionOfAShortTable` is the rest. -/
+`multilinearExtensionOfAShortTable` is the rest. The generator covers a full table, an empty one,
+and cut tables of a non-power-of-two row count where the point is long enough. -/
 def multilinearExtension (rust : Driver) : Property IO := propertyM do
-  let point ← forAllWith scalars (Gen.list (.linear 0 13) genE)
-  let rows := 2 ^ (point.length - 10)
-  let kept ← forAll (if point.length < 3 then pure rows
-    else Gen.frequency [(2, pure rows), (1, Gen.nat (.constant 0 rows))])
+  let point ← forAllWith scalars (Gen.frequency [
+    (3, Gen.list (.linear 0 13) genE),
+    (1, do let n ← Gen.nat (.constant 12 13); Gen.list (.singleton n) genE)])
+  let maxKept := if point.length ≤ 10 then 1 else 2 ^ (point.length - 10)
+  let kept ← forAll (if point.length < 10 then
+      Gen.frequency [(1, pure 0), (1, pure 1)]
+    else
+      Gen.frequency [(2, pure maxKept), (1, pure 0),
+        (2, do let k ← Gen.nat (.constant 1 maxKept); pure k)])
   let seed ← forAll genLane
   let length := kept * 2 ^ min point.length 10
+  let full := length == 2 ^ point.length
   pure do
+    classify "empty table" (length == 0)
+    classify "full table" full
+    classify "cut table of whole rows" (length != 0 && length < 2 ^ point.length)
+    cover 1 "table is not a power of two" (length != 0 && !isPowerOfTwo length)
+    cover 10 "point has fewer than three variables (table not a multiple of 8)"
+      (point.length < 3)
     for tree in trees do
       annotate s!"tree {tree}"
       (← rust.ask (["mle", tree, lane seed, toString length] ++ point.flatMap eWords))
@@ -226,6 +264,23 @@ def multilinearExtensionOfAShortTable (rust : Driver) : Property IO := propertyM
       annotate s!"tree {tree}"
       (← rust.ask (["mle", tree, "0", "0"] ++ point.flatMap eWords)) === scalars [0]
 
+/-- `mle_eval_par` directly on empty and short full tables, of one, two, four, eight or sixteen
+entries (the short tables below three variables are not a multiple of eight). -/
+def shortMultilinearTables (rust : Driver) : Property IO := propertyM do
+  let n ← forAll (Gen.nat (.constant 0 4))
+  let point ← forAllWith scalars (Gen.list (.singleton n) genE)
+  let full ← forAll Gen.bool
+  let seed ← forAll genLane
+  let length := if full then 2 ^ n else 0
+  pure do
+    classify "empty table" !full
+    classify "full short table" full
+    cover 10 "table not a multiple of 8" (full && n < 3)
+    for tree in trees do
+      annotate s!"tree {tree}"
+      (← rust.ask (["mlepar", tree, lane seed, toString length] ++ point.flatMap eWords))
+        === scalars [if full then multilinearEval (tableOf seed length n) point else 0]
+
 /-- `powers`, `g_powers`, `g_pow`, `mul_by_g` and `div_by_g`. -/
 def powersOfBothTrees (rust : Driver) : Property IO := propertyM do
   let x ← forAllWith (scalars ∘ List.singleton) genE
@@ -233,6 +288,10 @@ def powersOfBothTrees (rust : Driver) : Property IO := propertyM do
   let exponent ← forAll (Gen.nat (.exponential 0 (2 ^ 40)))
   let a ← forAllWith kWord genK
   pure do
+    classify "count is zero" (count == 0)
+    classify "exponent is zero" (exponent == 0)
+    classify "exponent at least 2^30" (2 ^ 30 ≤ exponent)
+    classify "x fits in K (top limb zero)" (x.c2.lane == 0)
     for tree in trees do
       annotate s!"tree {tree}"
       (← rust.ask (["powers", tree, toString count] ++ eWords x)) === scalars (powers x count)
@@ -244,13 +303,20 @@ def powersOfBothTrees (rust : Driver) : Property IO := propertyM do
 
 /-- The stable tree's `fold` binds the lowest variable of rows, and its `dot` is the verifier's. -/
 def foldAndDot (rust : Driver) : Property IO := propertyM do
-  let width ← forAll (Gen.nat (.constant 1 3))
+  let width ← forAll (Gen.nat (.constant 1 5))
   let pairs ← forAll (Gen.nat (.linear 0 4))
   let table ← forAllWith scalars (Gen.list (.singleton (2 * width * pairs)) genE)
   let t ← forAllWith (scalars ∘ List.singleton) genE
   let left ← forAllWith scalars (Gen.list (.linear 0 20) genE)
   let right ← forAllWith scalars (Gen.list (.singleton left.length) genE)
   pure do
+    cover 10 "empty table" (pairs == 0)
+    classify "one row pair folded" (pairs == 1)
+    classify "several row pairs" (2 ≤ pairs)
+    classify "width one" (width == 1)
+    classify "width two or three" (2 ≤ width && width ≤ 3)
+    classify "width four or five" (4 ≤ width)
+    classify "empty dot product" left.isEmpty
     let folded := (List.range pairs).flatMap fun p ↦ (List.range width).map fun j ↦
       let lo := table.getD (2 * width * p + j) 0
       let hi := table.getD (2 * width * p + width + j) 0
@@ -268,9 +334,16 @@ def permutation (rust : Driver) : Property IO := propertyM do
 
 /-- Keccak-f[1600], many states at once: whole vectors of them and the rest. -/
 def permutationMany (rust : Driver) : Property IO := propertyM do
+  let count ← forAll <| Gen.frequency [
+    (1, pure 0), (1, pure 1), (1, pure 7), (1, pure 8), (1, pure 9),
+    (1, pure 15), (1, pure 16), (1, pure 17), (2, Gen.nat (.linear 0 30))]
   let states ← forAllWith (reprStr ∘ List.map (lanes ∘ Vector.toList))
-    (Gen.list (.linear 0 20) genState)
+    (Gen.list (.singleton count) genState)
   pure do
+    classify "empty batch" states.isEmpty
+    classify "single state" (states.length == 1)
+    cover 20 "batch not a multiple of 8" (states.length % 8 != 0)
+    classify "batch beyond one 8-lane group" (8 < states.length)
     (← rust.ask ("keccakfmany" :: states.flatMap fun s ↦ s.toList.map lane))
       === lanes (states.flatMap fun s ↦ (keccakF1600 s).toList)
 
@@ -278,14 +351,24 @@ def permutationMany (rust : Driver) : Property IO := propertyM do
 def hash (rust : Driver) : Property IO := propertyM do
   let data ← forAll (genBytes 300)
   pure do
+    classify "empty message" data.isEmpty
+    classify "message is an exact multiple of the rate" (!data.isEmpty && data.length % 136 == 0)
+    cover 10 "message near a rate boundary" (133 ≤ data.length % 136)
+    classify "message spans at least two blocks" (136 < data.length)
     (← rust.ask ["hash", hex data]) === hex (digestBytes (keccak256 data))
 
 /-- Keccak-256 of many inputs of one length at once. -/
 def hashMany (rust : Driver) : Property IO := propertyM do
   let length ← forAll (genLength 200)
-  let count ← forAll (Gen.nat (.linear 0 20))
+  let count ← forAll <| Gen.frequency [
+    (1, pure 0), (1, pure 1), (1, pure 7), (1, pure 8), (1, pure 9),
+    (1, pure 15), (1, pure 16), (1, pure 17), (2, Gen.nat (.linear 0 30))]
   let inputs ← forAll (Gen.list (.singleton count) (Gen.list (.singleton length) genByte))
   pure do
+    classify "empty input length" (length == 0)
+    classify "empty batch" (count == 0)
+    cover 20 "batch not a multiple of 8" (count % 8 != 0)
+    classify "batch beyond one 8-lane group" (8 < count && length != 0)
     if length ≠ 0 then
       (← rust.ask ["hashmany", toString length, hex inputs.flatten])
         === hex (inputs.flatMap fun input ↦ digestBytes (keccak256 input))
@@ -313,8 +396,15 @@ def hasher (rust : Driver) : StateMachine (List UInt8) Hashing Unit IO where
     rust.stdin.flush
     let _ ← rust.stdout.getLine
   applySut _ _ absorbed
-    | .update bytes => do (← rust.ask ["hupdate", hex bytes]) === "ok"
-    | .finish => do (← rust.ask ["hfinal"]) === hex (digestBytes (keccak256 absorbed))
+    | .update bytes => do
+      classify "update" true
+      classify "empty update" bytes.isEmpty
+      (← rust.ask ["hupdate", hex bytes]) === "ok"
+    | .finish => do
+      classify "finish" true
+      classify "finish with nothing absorbed" absorbed.isEmpty
+      classify "finish after a block multiple" (absorbed.length % 136 == 0)
+      (← rust.ask ["hfinal"]) === hex (digestBytes (keccak256 absorbed))
 
 /-! ## The prover's sponge, a state machine -/
 
@@ -369,13 +459,19 @@ def sponge (rust : Driver) : StateMachine Seeded Asking Sponge IO where
     pure ⟨keccakF1600 (seedInput (digest s.iv) (digest s.publicInput)), [], none⟩
   applySut model _ _
     | .observe c0 c1 c2 => do
+      classify "observe" true
+      classify "observe scalar fits in K (top limb zero)" (c2 == 0)
       (← rust.ask ["sobserve", lane c0, lane c1, lane c2]) === "ok"
       pure (absorb keccak model (E.ofLimbs (K.ofLane c0) (K.ofLane c1) (K.ofLane c2)) dsObserve)
     | .sample => do
+      classify "sample" true
       let (challenge, model) := squeeze keccak model
       (← rust.ask ["ssample"]) === " ".intercalate (eWords challenge)
       pure model
     | .grind bits => do
+      classify "grind" true
+      classify "grind zero bits" (bits == 0)
+      classify "grind more than three bits" (3 < bits)
       let answer ← rust.ask ["sgrind", toString bits]
       if bits = 0 then
         answer === "none"
@@ -397,21 +493,29 @@ def main (args : List String) : IO UInt32 := do
   let path := args.head?.getD "scripts/rust-property/target/release/leanvm-rust-property"
   let rust ← RustProperty.Driver.start path
   let cases (p : Property IO) : Property IO := (args[1]?.bind String.toNat?).elim p p.withTests
+  let select ← Selection.fromEnv
   let ok ← checkGroup "the Rust primitives against the Lean definitions" [
     ("K in the verifier and both provers", cases (RustProperty.fieldK rust)),
     ("E in the verifier and both provers", cases (RustProperty.fieldE rust)),
     ("E products two and four at once", cases (RustProperty.fieldBatches rust)),
     ("eq_eval, eq_table and poly_eval of both trees", cases (RustProperty.equalityAndPolynomials rust)),
     ("eq_table in parallel", cases (RustProperty.equalityTableInParallel rust)),
-    ("mle_eval and mle_eval_par of both trees", cases (RustProperty.multilinearExtension rust)),
+    ("mle_eval and mle_eval_par of both trees",
+      (cases (RustProperty.multilinearExtension rust)).withCoverFrom 100),
     ("mle_eval_par of an empty table of fewer than three variables",
       cases (RustProperty.multilinearExtensionOfAShortTable rust)),
+    ("mle_eval_par of empty and short full tables",
+      (cases (RustProperty.shortMultilinearTables rust)).withCoverFrom 100),
     ("powers of both trees", cases (RustProperty.powersOfBothTrees rust)),
-    ("the stable tree's fold and dot", cases (RustProperty.foldAndDot rust)),
+    ("the stable tree's fold and dot",
+      (cases (RustProperty.foldAndDot rust)).withCoverFrom 100),
     ("Keccak-f[1600]", cases (RustProperty.permutation rust)),
-    ("Keccak-f[1600], many states", cases (RustProperty.permutationMany rust)),
-    ("Keccak-256", cases (RustProperty.hash rust)),
-    ("Keccak-256, many inputs", cases (RustProperty.hashMany rust)),
+    ("Keccak-f[1600], many states",
+      (cases (RustProperty.permutationMany rust)).withCoverFrom 100),
+    ("Keccak-256", (cases (RustProperty.hash rust)).withCoverFrom 100),
+    ("Keccak-256, many inputs",
+      (cases (RustProperty.hashMany rust)).withCoverFrom 100),
     ("the streamed hasher", cases ((RustProperty.hasher rust).property (.linear 1 30))),
     ("the prover's sponge", cases ((RustProperty.sponge rust).property (.linear 1 40)))]
+    (select := select)
   return if ok then 0 else 1
