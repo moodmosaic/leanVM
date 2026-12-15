@@ -11,6 +11,8 @@
 //!                              `refused <why>`, `accepted`, or `same` if the word was that already
 //!     flip STREAM ENTRY WORD BIT   run it with one bit of that word flipped (0..63 limb 0, 64..127
 //!                              limb 1, 128..191 limb 2): likewise
+//!     change2 ...              two words changed together (a test helper)
+//!     change3 ...              three words changed together (a test helper)
 //!     swap STREAM ENTRY OTHER  run it with two entries of one stream exchanged: likewise
 //!     prove STREAM ENTRY WORD c0 c1 c2    as `change`, then prove and verify what was accepted:
 //!                              `proved`, or what refused
@@ -200,6 +202,38 @@ fn run(line: &[&str]) -> Result<String, String> {
             let same1 = set(s1, e1, w1, c0, c1, c2)?;
             let same2 = set(s2, e2, w2, c3, c4, c5)?;
             if same1 && same2 {
+                return Ok("same".into());
+            }
+            guest(&witness, *public_input, false)
+        }
+        ["change3", s1, e1, w1, s2, e2, w2, s3, e3, w3, c0, c1, c2, c3, c4, c5, c6, c7, c8] => {
+            // Three words of three hints changed at once.
+            if (s1, e1, w1) == (s2, e2, w2)
+                || (s1, e1, w1) == (s3, e3, w3)
+                || (s2, e2, w2) == (s3, e3, w3)
+            {
+                return Ok("same".into());
+            }
+            let captured = CAPTURED.lock().unwrap();
+            let (witness, public_input) = captured.as_ref().ok_or("nothing captured")?;
+            let mut witness = witness.clone();
+            let mut set = |s: &str, e: &str, w: &str, c0: &str, c1: &str, c2: &str| -> Result<bool, String> {
+                let entries = &mut witness.get_mut(number(s)?).ok_or("no such stream")?.1;
+                let entry = entries.get_mut(number(e)?).ok_or("no such entry")?;
+                let slot = entry.get_mut(number(w)?).ok_or("no such word")?;
+                let value = E::new(
+                    c0.parse().map_err(|_| "not a limb")?,
+                    c1.parse().map_err(|_| "not a limb")?,
+                    c2.parse().map_err(|_| "not a limb")?,
+                );
+                let same = *slot == value;
+                *slot = value;
+                Ok(same)
+            };
+            let same1 = set(s1, e1, w1, c0, c1, c2)?;
+            let same2 = set(s2, e2, w2, c3, c4, c5)?;
+            let same3 = set(s3, e3, w3, c6, c7, c8)?;
+            if same1 && same2 && same3 {
                 return Ok("same".into());
             }
             guest(&witness, *public_input, false)

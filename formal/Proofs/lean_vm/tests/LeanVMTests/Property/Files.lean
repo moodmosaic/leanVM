@@ -18,6 +18,8 @@ open LeanVM.Protocol.KeccakHash LeanVM.Protocol.Verifier
 /-- A bytecode decodes to the words it encodes. -/
 def wordsRoundTrip : Property Id := property do
   let words ← forAll (Gen.list (.linear 0 24) genK)
+  classify "empty bytecode" words.isEmpty
+  classify "nonempty bytecode" !words.isEmpty
   decodeWords (words.flatMap K.toBytes) === some words
 
 /-- A public input decodes to the digest it encodes. -/
@@ -28,6 +30,9 @@ def digestRoundTrip : Property Id := property do
 /-- Bytes are a bytecode exactly when they are whole words, and then they are its encoding. -/
 def wordsAreWholeWords : Property Id := property do
   let bytes ← forAll (genBytes 64)
+  classify "empty" bytes.isEmpty
+  classify "whole words" (bytes.length % 8 == 0)
+  classify "partial word" (bytes.length % 8 != 0)
   match decodeWords bytes with
   | some words =>
     bytes.length % 8 === 0
@@ -36,12 +41,21 @@ def wordsAreWholeWords : Property Id := property do
 
 /-- Only 32 bytes are a public input. -/
 def digestIsThirtyTwoBytes : Property Id := property do
-  let bytes ← forAll (genBytes 64)
+  let bytes ← forAll <| Gen.frequency [
+    (3, Gen.list (.singleton 32) genByte),
+    (1, Gen.list (.constant 31 33) genByte),
+    (2, genBytes 64)]
+  cover 20 "32 bytes" (bytes.length == 32)
+  classify "shorter than 32 bytes" (bytes.length < 32)
+  classify "longer than 32 bytes" (32 < bytes.length)
   (decodeDigest bytes).isSome === (bytes.length == 32)
 
 /-- The two readers of a bytecode agree, on any bytes. -/
 def readersAgree : Property Id := property do
   let bytes ← forAll (genBytes 64)
+  classify "empty" bytes.isEmpty
+  classify "whole words" (bytes.length % 8 == 0)
+  classify "partial word" (bytes.length % 8 != 0)
   (wordsOfBytes (toByteArray bytes)).map (·.toList) === decodeWords bytes
 
 end LeanVMTests.Property.Files

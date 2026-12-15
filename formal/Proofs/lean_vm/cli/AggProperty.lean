@@ -121,6 +121,12 @@ instance : Command Aggregate Tree Driver IO where
     let answer ← c.rust.ask ["node",
       if children.isEmpty then "-" else ",".intercalate (children.map (toString ·.id)),
       claims c.sphincs, claims c.xmss, blob c.blob]
+    classify "a node with child proofs" (!children.isEmpty)
+    classify "a node with a blob" c.blob.isSome
+    classify "a node with a leanSPHINCS signature" (!c.sphincs.isEmpty)
+    classify "a node with a leanXMSS signature" (!c.xmss.isEmpty)
+    classify "a node of nothing was refused"
+      (children.isEmpty && c.sphincs.isEmpty && c.xmss.isEmpty && c.blob.isNone)
     if children.isEmpty && c.sphincs.isEmpty && c.xmss.isEmpty && c.blob.isNone then
       ensure (answer.startsWith "error") s!"a proof of nothing: {answer}"
       pure tree
@@ -244,6 +250,14 @@ instance : Command AggregateOnly Tree Driver IO where
     let answer ← c.rust.ask ["node-only",
       if children.isEmpty then "-" else ",".intercalate (children.map (toString ·.id)),
       claims c.sphincs, claims c.xmss, blob c.blob, claims askS, claims askX, blob declDa]
+    classify "mode all" (match c.mode with | .all => true | _ => false)
+    classify "mode subset" (match c.mode with | .subset .. => true | _ => false)
+    classify "mode foreign" (match c.mode with | .foreign .. => true | _ => false)
+    classify "mode messy" (match c.mode with | .messy => true | _ => false)
+    classify "mode bad DA root" (match c.mode with | .badDa .. => true | _ => false)
+    classify "request expected to succeed" expectOk
+    classify "request lists not strictly sorted" (askS != sortedS || askX != sortedX)
+    classify "request refused" (answer.startsWith "error")
     if askS != sortedS || askX != sortedX then
       -- Out of order, or with repeats: refused, and for that when nothing else is wrong.
       ensure (answer.startsWith "error") s!"a node of claims out of order was made: {answer}"
@@ -325,6 +339,8 @@ instance : Command VerifyOther Tree Driver IO where
       -- A list's numbers name its own scheme's keys, so exchanged lists are other claims unless
       -- the two hold the same numbers.
       let same := sameClaims sphincs node.sphincs && sameClaims xmss node.xmss && b == node.blob
+      classify "a proof verifies for its own claims" same
+      classify "a proof refused for other claims" !same
       (← verifies c.rust node sphincs xmss b) === toString same
       pure tree
   label c := s!"VERIFY-OTHER({c.node}, {reprStr c.alteration})"
@@ -365,6 +381,8 @@ instance : Command BadChild Tree Driver IO where
       let (sphincs, xmss, b, same) := altered node c.alteration
       let answer ← c.rust.ask ["badchild", toString node.id, claims sphincs, claims xmss, blob b]
       annotate s!"a child with other claims: {answer}"
+      classify "a child's claims are unchanged" same
+      classify "a child with other claims was refused" (!same && answer.startsWith "error")
       if same then answer === "ok verifies=true"
       else
         ensure (answer.startsWith "error")
@@ -392,6 +410,7 @@ instance : Command VerifyUnsorted Tree Driver IO where
       let forward ← ask node.sphincs
       let backward ← ask node.sphincs.reverse
       annotate s!"as given: {forward}; reversed: {backward}"
+      classify "a claim list with at least two claims" (2 ≤ node.sphincs.length)
       if node.sphincs.length ≥ 2 then
         ensure (forward != "true" || backward != "true") "two orders of one list both verify"
       pure tree
@@ -409,6 +428,7 @@ instance : Command Bytes Tree Driver IO where
     match tree.pick c.node with
     | none => pure tree
     | some node =>
+      classify "a proof through its bytes" true
       (← c.rust.ask ["bytes", toString node.id]) === "true"
       pure tree
   label c := s!"BYTES({c.node})"
@@ -428,6 +448,8 @@ instance : Command Tamper Tree Driver IO where
     | none => pure tree
     | some node =>
       let answer ← c.rust.ask ["tamper", toString node.id, toString c.position, toString c.byte]
+      classify "tampering changed a byte" (answer != "same")
+      classify "a tampered proof was refused" (answer == "false" || answer == "none")
       ensure (answer != "true") "a proof with a byte changed verifies"
       ensure (["false", "none", "same"].contains answer) s!"a changed proof: {answer}"
       pure tree
@@ -444,6 +466,7 @@ structure Forged where
 instance : Command Forged Tree Driver IO where
   apply _ c tree := do
     let answer ← c.rust.ask ["forged", claims [c.claim]]
+    classify "a forged signature was refused" (answer.startsWith "error")
     ensure (answer.startsWith "error") s!"a forged signature was aggregated: {answer}"
     pure tree
   label c := s!"FORGED({claims [c.claim]})"
@@ -489,6 +512,15 @@ def alteredSignatures (rust : Driver) : Property IO := propertyM do
     let answer ← rust.ask ["altered", if xmss then "x" else "s", what, toString signer,
       toString message, toString (start + offset), toString byte]
     annotate answer
+    classify "leanXMSS altered" xmss
+    classify "leanSPHINCS altered" !xmss
+    classify "signature byte altered" (what == "sig")
+    classify "message byte altered" (what == "msg")
+    classify "key byte altered" (what == "key")
+    classify "the native verifier accepts" (answer.startsWith "native=true" || answer == "same")
+    classify "the native verifier refuses" (answer.startsWith "native=false")
+    classify "the aggregation accepts" (1 < (answer.splitOn "aggregate=ok").length || answer == "same")
+    classify "the byte was already that" (answer == "same")
     if answer != "same" then
       if answer.startsWith "native=false " then
         ensure ((answer.splitOn "aggregate=error").length == 2)
@@ -506,8 +538,10 @@ def main (args : List String) : IO UInt32 := do
   let mode ← Mode.fromEnv
   let property := AggProperty.aggregation mode rust
   let count := (args[1]?.bind String.toNat?).getD (if mode == .madhouse then 100 else 1)
+  let select ← Selection.fromEnv
   let ok ← checkGroup s!"the aggregation's claims ({repr mode})"
     [("a proof verifies for its own claims and no others", property.withTests count),
      ("an altered signature is aggregated only if it verifies",
       (AggProperty.alteredSignatures rust).withTests (if mode == .madhouse then count else 20))]
+    (select := select)
   return if ok then 0 else 1
