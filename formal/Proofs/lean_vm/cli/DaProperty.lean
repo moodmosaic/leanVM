@@ -143,6 +143,11 @@ def codewords (rust : Driver) (tables : Array (Array K)) (dir : System.FilePath)
   let count ← forAll (Gen.nat (.constant 1 3))
   let z ← forAllWith (fun z ↦ s!"{z.c0.lane} {z.c1.lane} {z.c2.lane}") genE
   pure do
+    classify "no payload" (limit == 0)
+    cover 10 "partial payload" (0 < limit && limit < 8192)
+    classify "full payload" (limit == 8192)
+    classify "one blob" (count == 1)
+    cover 10 "several blobs" (2 ≤ count)
     let root ← rust.ask ["build", toString seed.toNat, toString limit, toString count]
     ensure (root.length == 64) s!"no commitment: {root}"
     for (row, i) in (← rows rust dir count).zipIdx do
@@ -158,6 +163,10 @@ def commitments (rust : Driver) (dir : System.FilePath) : Property IO := propert
   let limit ← forAll genLimit
   let count ← forAll (Gen.nat (.constant 1 2))
   pure do
+    classify "no payload" (limit == 0)
+    classify "partial or full payload" (limit != 0)
+    classify "one blob" (count == 1)
+    classify "two blobs" (count == 2)
     let root ← rust.ask ["build", toString seed.toNat, toString limit, toString count]
     let rows ← rows rust dir count
     let cells : Fin (rows.size * 128) → Cell :=
@@ -204,6 +213,15 @@ def openings (rust : Driver) : Property IO := propertyM do
   let column ← forAll (Gen.nat (.constant 0 127))
   let alterations ← forAll (Gen.list (.linear 1 2) genAlteration)
   pure do
+    let changed (f : Alteration → Bool) := alterations.any f
+    classify "root altered" (changed (fun | .root .. => true | _ => false))
+    classify "cell altered" (changed (fun | .cell .. => true | _ => false))
+    classify "path altered" (changed (fun | .path .. => true | _ => false))
+    classify "blob count altered" (changed (fun | .blobs .. => true | _ => false))
+    classify "blob index altered" (changed (fun | .blob .. => true | _ => false))
+    classify "column altered" (changed (fun | .column .. => true | _ => false))
+    classify "no payload" (limit == 0)
+    classify "several blobs" (2 ≤ count)
     let root := unhex (← rust.ask ["build", toString seed.toNat, toString limit, toString count])
     let opening ← rust.ask ["cell", toString blob, toString column]
     let (cell, path) := match opening.splitOn " " with
@@ -224,8 +242,10 @@ def openings (rust : Driver) : Property IO := propertyM do
         | .blob i => (root, count, i, column, cell, path)
         | .column j => (root, count, blob, j, cell, path))
       (root, count, blob, column, cell, path)
-    (← ask root count blob column cell path)
-      === toString (verdict root count blob column cell path)
+    let alteredVerdict := verdict root count blob column cell path
+    classify "altered opening verifies" alteredVerdict
+    classify "altered opening refused" !alteredVerdict
+    (← ask root count blob column cell path) === toString alteredVerdict
 
 end DaProperty
 
@@ -237,12 +257,13 @@ def main (args : List String) : IO UInt32 := do
   let count := (args[1]?.bind String.toNat?).getD 20
   let dir ← IO.FS.createTempDir
   let tables := DaProperty.subspaceTables
+  let select ← Selection.fromEnv
   let ok ← checkGroup "LeanDA, the Rust against the statement's" [
     ("a codeword starts with its payload and is a codeword",
-      (DaProperty.codewords rust tables dir).withTests count),
+      ((DaProperty.codewords rust tables dir).withTests count).withCoverFrom 20),
     ("the commitment is the statement's",
       (DaProperty.commitments rust dir).withTests (count / 4 + 1)),
     ("an opening's verdict is the statement's, altered or not",
-      (DaProperty.openings rust).withTests count)]
+      (DaProperty.openings rust).withTests count)] (select := select)
   IO.FS.removeDirAll dir
   return if ok then 0 else 1

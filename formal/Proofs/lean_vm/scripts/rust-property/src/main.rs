@@ -19,7 +19,7 @@
 //!                              one `fiat_shamir_prover::FiatShamirState`, kept between lines
 //!
 //!     eqeval T n r.. x..       eqtable T r..        eqbig T r..  (`eq_table` against `eq_table_serial`)
-//!     polyeval T point c..     mle T seed len point..
+//!     polyeval T point c..     mle T seed len point..   mlepar T seed len point..
 //!     fold width t e..         dot a.. b..          (the stable tree's)
 //!     powers T n x0 x1         gpowers T n          gpow T i
 //!     mulg T a                 divg T a
@@ -165,6 +165,11 @@ macro_rules! tree {
                     };
                     out(&[value])
                 }
+                ["mlepar", seed, len, rest @ ..] => {
+                    let (seed, len, point) = (word(seed)?, word(len)?, es(&words(rest)?));
+                    let table: Vec<F64> = (0..len).map(|i| F64(table_word(seed, i))).collect();
+                    out(&[ml::mle_eval_par(&table, &point)])
+                }
                 ["powers", n, x0, x1, x2] => {
                     out(&field::powers(F192::new(word(x0)?, word(x1)?, word(x2)?), word(n)? as usize))
                 }
@@ -185,8 +190,9 @@ fn xs(ws: &[u64]) -> Vec<xf::F192> {
     ws.chunks(3).map(|c| xf::F192::new(c[0], c[1], c[2])).collect()
 }
 
-const TREE_OPS: [&str; 10] = [
-    "eqeval", "eqtable", "eqbig", "polyeval", "mle", "powers", "gpowers", "gpow", "mulg", "divg",
+const TREE_OPS: [&str; 11] = [
+    "eqeval", "eqtable", "eqbig", "polyeval", "mle", "mlepar", "powers", "gpowers", "gpow",
+    "mulg", "divg",
 ];
 
 fn run(session: &mut Session, line: &[&str]) -> Result<String, String> {

@@ -146,6 +146,20 @@ def genOperand (s : Scope) : Gen (String × E) :=
   Gen.frequency [(3, (fun x ↦ (x.1, x.2.1)) <$> genName s),
     (1, (fun n ↦ (toString n, word n)) <$> genLiteral)]
 
+/-- An operand whose word lies in `K`: a Keccak cell's top limb must be zero. -/
+def genKOperand (s : Scope) : Gen (String × E) := do
+  let names := s.names.filter fun (_, v, _) ↦ (v.limb 2).lane == 0
+  let byName : Gen (String × E) := do
+    if names.isEmpty then pure ("0", 0)
+    else
+      let i ← Gen.nat (.constant 0 (names.size - 1))
+      let (n, v, _) := names.getD i ("0", 0, false)
+      pure (n, v)
+  let lit : Gen (String × E) := (fun n ↦ (toString n, word n)) <$>
+    Gen.choice [Gen.nat (.constant 0 9), Gen.nat (.exponential 0 (2 ^ 64 - 1)),
+      Gen.nat (.exponential 0 (2 ^ 128 - 1))]
+  Gen.frequency [(3, byName), (1, lit)]
+
 /-- The helpers of a program: the plain ones, each called in a frame of its own, and the inlined
 ones. -/
 structure Helpers where
@@ -159,8 +173,8 @@ def witnessWords (w : List (String × List (List E))) : List String :=
   w.flatMap fun (name, entries) => entries.flatMap fun values =>
     [name, toString values.length] ++ values.flatMap limbs
 
-/-- The thirteen input cells of a `keccak(.., cap=)` step: the four message cells, four zeros,
-and the five capacity cells, the first in cell eight, whose high limb holds no lane. -/
+/-- The thirteen input cells of a `keccak(.., state=)` duplex step: the four message cells,
+four zeros, and the five capacity cells, the first in cell eight, whose high limb holds no lane. -/
 def duplexCells (message capacity : List E) : List E := message ++ [0, 0, 0, 0] ++ capacity
 
 /-- The step's output cells, in the even layout: the first of them the challenge the guest reads. -/
@@ -236,8 +250,10 @@ def genStatement (helpers : Helpers) (s : Scope) : Gen Scope := do
     pure (s.bind s!"    {v} = same({a}) ** {exponent}" (power x exponent) true)
   | 12 => do
     -- One `KECCAK`: the hash of four cells' first 64, 48, 32 or 16 bytes; a cell past them is `0`.
-    let (c, z) ← genOperand s
-    let (d, w) ← genOperand s
+    let (a, x) ← genKOperand s
+    let (b, y) ← genKOperand s
+    let (c, z) ← genKOperand s
+    let (d, w) ← genKOperand s
     let kept ← Gen.nat (.constant 1 4)
     let words := (List.zip [a, b, c, d] [x, y, z, w]).zipIdx.map fun ((name, value), i) ↦
       if i < kept then (name, value) else ("0", 0)
@@ -254,7 +270,7 @@ def genStatement (helpers : Helpers) (s : Scope) : Gen Scope := do
     -- cell, whose bytes after the end are zero.
     let count ← Gen.nat (.linear 1 20)
     let last ← Gen.nat (.constant 1 16)
-    let cells ← Gen.list (.singleton count) (genOperand s)
+    let cells ← Gen.list (.singleton count) (genKOperand s)
     let tail ← Gen.nat (.exponential 0 (2 ^ (8 * last) - 1))
     let cells := if last = 16 then cells else cells.take (count - 1) ++ [(toString tail, word tail)]
     let length := 16 * (count - 1) + last
@@ -350,8 +366,10 @@ def genStatement (helpers : Helpers) (s : Scope) : Gen Scope := do
     pure (s.bind s!"    {v} = same({a}) + const({m} * {n} + {m})" (x + word (m * n + m)) true)
   | 25 => do
     -- A hash of heap slices.
-    let (c, z) ← genOperand s
-    let (d, w) ← genOperand s
+    let (a, x) ← genKOperand s
+    let (b, y) ← genKOperand s
+    let (c, z) ← genKOperand s
+    let (d, w) ← genKOperand s
     let (d0, d1) := digestCells [x, y, z, w] 64
     let (h, k) := (s!"h{s.fresh}", s!"k{s.fresh}")
     let lines := s.lines ++ #[s!"    {h} = HeapBuf(4)", s!"    {h}[1] = {a}", s!"    {h}[GEN] = {b}",
@@ -361,8 +379,10 @@ def genStatement (helpers : Helpers) (s : Scope) : Gen Scope := do
     pure (s.bind s!"    v{s.fresh} = {k}[1]" d1 true)
   | 26 => do
     -- A hash of two slices of a stack run into a third.
-    let (c, z) ← genOperand s
-    let (d, w) ← genOperand s
+    let (a, x) ← genKOperand s
+    let (b, y) ← genKOperand s
+    let (c, z) ← genKOperand s
+    let (d, w) ← genKOperand s
     let (d0, d1) := digestCells [x, y, z, w] 64
     let t := s!"t{s.fresh}"
     let lines := s.lines ++ #[s!"    {t} = StackBuf(6)", s!"    {t}[0] = {a}", s!"    {t}[1] = {b}",
@@ -371,7 +391,9 @@ def genStatement (helpers : Helpers) (s : Scope) : Gen Scope := do
     pure (s.bind s!"    v{s.fresh} = {t}[5]" d1 true)
   | 27 => do
     -- A hash of 128 bytes: four words and a tail of four cells.
-    let words ← Gen.list (.singleton 6) (genOperand s)
+    let (a, x) ← genKOperand s
+    let (b, y) ← genKOperand s
+    let words ← Gen.list (.singleton 6) (genKOperand s)
     let cells := [(a, x), (b, y)] ++ words
     let (d0, d1) := digestCells (cells.map (·.2)) 128
     let name (i : Nat) := (cells.getD i ("0", 0)).1
@@ -385,7 +407,7 @@ def genStatement (helpers : Helpers) (s : Scope) : Gen Scope := do
   | 29 => do
     -- A hash of two block pairs, zero-padded to whole blocks, continued from its state: 17 cells
     -- absorbed with `final=0`, two more into the digest of 304 bytes.
-    let cells ← Gen.list (.singleton 19) (genOperand s)
+    let cells ← Gen.list (.singleton 19) (genKOperand s)
     let (n17, _) := cells.getD 17 ("0", 0)
     let (n18, _) := cells.getD 18 ("0", 0)
     let (d0, d1) := digestCells (cells.map (·.2)) 304
@@ -397,36 +419,39 @@ def genStatement (helpers : Helpers) (s : Scope) : Gen Scope := do
     let s := { s with lines }.bind s!"    {v} = {k}[0]" d0 true
     pure (s.bind s!"    v{s.fresh} = {k}[1]" d1 true)
   | 30 => do
-    -- A hash read in place: the message's last cell and the padding's, the tail's cells past
-    -- `len` left unwritten and set to the padding by the compiler.
-    let (c, z) ← genOperand s
-    let (k0, x0) ← genOperand s
-    let (k1, x1) ← genOperand s
+    -- A hash of five cells: the message's last cell in the tail, the cells past `len` literal zero.
+    let (a, x) ← genKOperand s
+    let (b, y) ← genKOperand s
+    let (c, z) ← genKOperand s
+    let (k0, x0) ← genKOperand s
+    let (k1, x1) ← genKOperand s
     let (d0, d1) := digestCells [x, y, z, x0, x1] 80
     let (kids, k) := (s!"k{s.fresh}", s!"h{s.fresh}")
-    let lines := s.lines ++ #[s!"    {kids} = StackBuf(5)", s!"    {kids}[0] = {k0}",
+    let lines := s.lines ++ #[s!"    {kids} = StackBuf(2)", s!"    {kids}[0] = {k0}",
       s!"    {kids}[1] = {k1}", s!"    {k} = StackBuf(2)",
-      s!"    keccak([{a}, {b}], [{c}, {kids}[0]], {k}, tail={kids}[1:5], len=80, pad_tail=1)"]
+      s!"    keccak([{a}, {b}], [{c}, {kids}[0]], {k}, tail=[{kids}[1], 0, 0, 0], len=80)"]
     let s := { s with lines }.bind s!"    {v} = {k}[0]" d0 true
     pure (s.bind s!"    v{s.fresh} = {k}[1]" d1 true)
   | 31 => do
     -- Two duplex steps: the transcript's capacity carried between them, the challenge each step's
     -- first cell.
-    let (s0, w0) ← genOperand s
-    let (s1, w1) ← genOperand s
-    let (s2, w2) ← genOperand s
-    let (s3, w3) ← genOperand s
-    let (s4, w4) ← genOperand s
-    let (p0, v0) ← genOperand s
-    let (p1, v1) ← genOperand s
+    let (s0, w0) ← genKOperand s
+    let (s1, w1) ← genKOperand s
+    let (s2, w2) ← genKOperand s
+    let (s3, w3) ← genKOperand s
+    let (s4, w4) ← genKOperand s
+    let (p0, v0) ← genKOperand s
+    let (p1, v1) ← genKOperand s
     let out1 := duplexOut (duplexCells [v0, v1, 0, 0] [w0, w1, w2, w3, w4])
     let out2 := duplexOut (duplexCells [0, 0, 0, 0] (out1.drop 8))
     let (d0, d1) := (out1.getD 0 0, out2.getD 0 0)
     let (seed, rate, sp, nxt) := (s!"s{s.fresh}", s!"t{s.fresh}", s!"u{s.fresh}", s!"w{s.fresh}")
-    let lines := s.lines ++ #[s!"    {seed} = [{s0}, {s1}, {s2}, {s3}, {s4}]",
+    let lines := s.lines ++ #[s!"    {seed} = StackBuf(13)",
+      s!"    {seed}[8] = {s0}", s!"    {seed}[9] = {s1}", s!"    {seed}[10] = {s2}",
+      s!"    {seed}[11] = {s3}", s!"    {seed}[12] = {s4}",
       s!"    {rate} = StackBuf(2)", s!"    {rate}[0] = {p0}", s!"    {rate}[1] = {p1}",
-      s!"    {sp} = StackBuf(13)", s!"    keccak({rate}[0:2], [0, 0], {sp}, cap={seed})",
-      s!"    {nxt} = StackBuf(13)", s!"    keccak([0, 0], [0, 0], {nxt}, cap={sp})"]
+      s!"    {sp} = StackBuf(13)", s!"    keccak({rate}[0:2], [0, 0], {sp}, state={seed})",
+      s!"    {nxt} = StackBuf(13)", s!"    keccak([0, 0], [0, 0], {nxt}, state={sp})"]
     let s := { s with lines }.bind s!"    {v} = {sp}[0]" d0 true
     pure (s.bind s!"    v{s.fresh} = {nxt}[0]" d1 true)
   | 32 => do
@@ -474,7 +499,7 @@ def genStatement (helpers : Helpers) (s : Scope) : Gen Scope := do
     pure (s.bind s!"    {v} = rec(GEN ** {count}, {x0}, {a0}, {c0})" value true)
   | _ => do
     -- `keccak_cells` of words named in a list, read where they lie.
-    let words ← Gen.list (.linear 1 12) (genOperand s)
+    let words ← Gen.list (.linear 1 12) (genKOperand s)
     let (d0, d1) := digestCells (words.map (·.2)) (16 * words.length)
     let k := s!"k{s.fresh}"
     let lines := s.lines ++ #[s!"    {k} = StackBuf(2)",
@@ -484,8 +509,8 @@ def genStatement (helpers : Helpers) (s : Scope) : Gen Scope := do
 
 /-- A statement that cannot hold, which an execution must refuse. -/
 def genFalse (s : Scope) : Gen (Array String) := do
-  let (a, x) ← genOperand s
-  let (b, y) ← genOperand s
+  let (a, x) ← genKOperand s
+  let (b, y) ← genKOperand s
   let kind ← Gen.nat (.constant 0 3)
   let test := if x == y then "!=" else "=="
   match kind with
@@ -518,14 +543,22 @@ def branchCells : Nat := 16
 def genProgramThat (refused : Bool) : Gen Program := do
   let plain ← Gen.list (.linear 1 2) (genBody 2)
   let inlined ← Gen.list (.linear 1 2) (genBody 2)
-  let first ← genLiteral
+  -- A public input half is 128 bits; keep one such value in scope to publish.
+  let first ← Gen.nat (.exponential 0 (2 ^ 128 - 1))
   let start : Scope := ({} : Scope).bind s!"    v0 = {first}" (word first) false
   let count ← Gen.nat (.linear 1 14)
   let scope ← (List.range count).foldlM (fun s _ ↦
     if s.cells < branchCells then genStatement ⟨plain, inlined⟩ s else pure s) start
   let false_ ← if refused then genFalse scope else pure #[]
-  let (a, x, _) ← genName scope
-  let (b, y, _) ← genName scope
+  -- Publish two names whose words fit a public input half.
+  let publicNames := scope.names.filter fun (_, v, _) ↦ (v.limb 2).lane == 0
+  let pickPublic : Gen (String × E × Bool) := do
+    if publicNames.isEmpty then genName scope
+    else
+      let i ← Gen.nat (.constant 0 (publicNames.size - 1))
+      pure (publicNames.getD i ("v0", 0, false))
+  let (a, x, _) ← pickPublic
+  let (b, y, _) ← pickPublic
   let functions (prefix_ : String) (decorator : List String) (bodies : List Body) :=
     bodies.zipIdx.flatMap fun (body, i) ↦
       decorator ++ [s!"def {prefix_}{i}(a, b):", s!"    return {body.text}", ""]
@@ -559,6 +592,20 @@ def compiles (rust : Driver) (dir : System.FilePath) : Property IO := propertyM 
     let path := (dir / "program.py").toString
     evalIO (IO.FS.writeFile path program.source)
     let (x, y) := program.published
+    let has (text : String) : Bool := 1 < (program.source.splitOn text).length
+    cover 1 "hint witness" (!program.witness.isEmpty)
+    cover 20 "keccak" (has "keccak(")
+    cover 20 "keccak_cells" (has "keccak_cells(")
+    cover 5 "runtime loop" (has "for ")
+    classify "match dispatch" (has "match(")
+    cover 2 "runtime recursion" (has "rec(GEN")
+    classify "branch" (has "if ")
+    classify "published words are both zero"
+      (x.c0.lane == 0 && x.c1.lane == 0 && x.c2.lane == 0 &&
+        y.c0.lane == 0 && y.c1.lane == 0 && y.c2.lane == 0)
+    classify "published words differ" (x != y)
+    classify "second public word tampered" second
+    classify "first public word tampered" !second
     let input := limbs x ++ limbs y
     let other := if second then limbs x ++ limbs (y + word wrong) else limbs (x + word wrong) ++ limbs y
     for tree in ["s", "x"] do
@@ -595,6 +642,9 @@ def refuses (rust : Driver) (dir : System.FilePath) : Property IO := propertyM d
   pure do
     let path := (dir / "refused.py").toString
     evalIO (IO.FS.writeFile path program.source)
+    let has (text : String) : Bool := 1 < (program.source.splitOn text).length
+    classify "hint witness" (!program.witness.isEmpty)
+    classify "hash in the refusing program" (has "keccak")
     let (x, y) := program.published
     for tree in ["s", "x"] do
       let outcome ← rust.ask (["exec", tree, path] ++ limbs x ++ limbs y ++ witnessWords program.witness)
@@ -620,7 +670,7 @@ structure Alteration where
 
 /-- An alteration: mostly of the proof, near its start, where the scalars are, or anywhere. -/
 def genAlteration : Gen Alteration := do
-  let file ← Gen.frequency [(6, pure .proof), (1, pure .publicInput), (1, pure .bytecode)]
+  let file ← Gen.frequency [(4, pure .proof), (2, pure .publicInput), (2, pure .bytecode)]
   let position ← Gen.choice [Gen.nat (.linear 0 4000), Gen.nat (.exponential 0 (2 ^ 24))]
   pure ⟨file, position, ← Gen.integral (.constant 0 255)⟩
 
@@ -645,6 +695,12 @@ def verifiers (rust verifier : Driver) (dir : System.FilePath) : Property IO := 
     s!"{p.source}\n# publishes {literal p.published.1}, {literal p.published.2}") genProgram
   let alterations ← forAll (Gen.list (.linear 1 3) genAlteration)
   pure do
+    let alteredFile (f : File) : Bool := alterations.any (fun a ↦ a.file == f)
+    cover 20 "proof altered" (alteredFile .proof)
+    classify "public input altered" (alteredFile .publicInput)
+    cover 10 "bytecode altered" (alteredFile .bytecode)
+    classify "only the proof altered" (alteredFile .proof && !alteredFile .publicInput &&
+      !alteredFile .bytecode)
     let file (name : String) : String := (dir / name).toString
     evalIO (IO.FS.writeFile (file "verified.py") program.source)
     let (x, y) := program.published
@@ -664,6 +720,9 @@ def verifiers (rust verifier : Driver) (dir : System.FilePath) : Property IO := 
     let rustVerdict ← verifier.ask altered
     annotate s!"the Rust verifier, altered: {rustVerdict}"
     let leanVerdict ← evalIO (leanAccepts (altered.getD 0 "") (altered.getD 1 "") (altered.getD 2 ""))
+    classify "the Rust verifier accepts altered" (rustVerdict == "accept")
+    classify "both verifiers accept altered" (rustVerdict == "accept" && leanVerdict)
+    classify "both verifiers refuse altered" (rustVerdict != "accept" && !leanVerdict)
     (rustVerdict == "accept") === leanVerdict
 
 end ZkdslProperty
@@ -680,11 +739,13 @@ def main (args : List String) : IO UInt32 := do
   let count := (args[1]?.bind String.toNat?).getD 100
   let dir ← IO.FS.createTempDir
   let cases (p : Property IO) : Property IO := (args[1]?.bind String.toNat?).elim p p.withTests
+  let select ← Selection.fromEnv
   let ok ← checkGroup "the zkDSL compiler and the provers on generated programs"
     [("a program publishes what the Lean field computes",
-      cases (ZkdslProperty.compiles rust dir)),
+      (cases (ZkdslProperty.compiles rust dir)).withCoverFrom 50),
      ("a statement that cannot hold is refused", cases (ZkdslProperty.refuses rust dir)),
      ("the Lean and the Rust verifier agree on its proof, altered or not",
-      (ZkdslProperty.verifiers rust verifier dir).withTests (count / 5 + 1))]
+      ((ZkdslProperty.verifiers rust verifier dir).withTests (count / 5 + 1)).withCoverFrom 20)]
+    (select := select)
   IO.FS.removeDirAll dir
   return if ok then 0 else 1

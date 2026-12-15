@@ -72,14 +72,20 @@ def machine : StateMachine Queue Operation Run Id where
     | .grind _ =>
       { q.absorb with waiting := 0, permutations := q.absorb.permutations + 1, ground := true }
   initSut _ := pure (⟨Vector.replicate 25 0, [], none⟩, 0)
-  applySut run _ _
-    | .absorb x => pure ((absorb countingPermutation run.1 x dsObserve).run run.2)
+  applySut run before _
+    | .absorb x => do
+      cover 20 "absorb" true
+      classify "absorb with a full queue" (before.waiting = 4)
+      pure ((absorb countingPermutation run.1 x dsObserve).run run.2)
     | .squeeze => do
+      cover 20 "squeeze" true
+      classify "squeeze a ground challenge" before.ground
       let ((challenge, sponge), calls) := (squeeze countingPermutation run.1).run run.2
       -- A ground challenge is the one squeezed; otherwise it is read from the new state.
       challenge === (run.1.ground.getD (challengeOf sponge.state))
       pure (sponge, calls)
-    | .grind nonce =>
+    | .grind nonce => do
+      cover 20 "grind" true
       let ((_, sponge), calls) := (absorbNonce countingPermutation run.1 nonce).run run.2
       pure (sponge, calls)
   invariants run q := do

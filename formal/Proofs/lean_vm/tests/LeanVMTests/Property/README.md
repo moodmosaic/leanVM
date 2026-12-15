@@ -29,4 +29,8 @@ lake exe rust-property scripts/rust-property/target/release/leanvm-rust-property
 
 The other drivers use the same pattern with their own harness directory and executable: `zkdsl-property`, `scheme-property`, `da-property`, `agg-property`, `guest-property`, `kernel-property`. `zkdsl-property` also needs `lake build leanvm-verify` and `cargo build --release --manifest-path scripts/rust-verifier-cli/Cargo.toml`. `agg-property` runs one deterministic sequence by default, or random sequences with `MADHOUSE=1` and a count.
 
-The drivers take the number of cases as their second argument, after the harness path. The Lean properties print each kind of case and its share; a failure prints the shrunk input and the seed to reproduce it. `HEDGEHOG_ONLY` runs the properties whose names hold one of its parts, and `HEDGEHOG_RECHECK` runs the case a failure names.
+The drivers take the number of cases as their second argument, after the harness path. The Lean properties print each kind of case and its share; a failure prints the shrunk input and the seed to reproduce it. The drivers pass `Selection.fromEnv` to `checkGroup`: `HEDGEHOG_ONLY` runs the properties whose names hold one of its parts, `HEDGEHOG_RECHECK` runs the case a failure names, and `HEDGEHOG_SHRINK_TRIES` caps shrink attempts.
+
+## Coverage
+
+Every property marks the kinds of its generated cases with `classify`, `cover`, `label` or `collect`, and a passing report prints each kind's share. A `cover` minimum is asked only from the property's `withCoverFrom` count, so short runs and rechecks report shares without enforcing minimums. The generators cover the shapes the labels name, including short and cut multilinear tables, rates and lane counts, bit-fold row counts, both pruned leanXMSS nodes, and bytecode, public-input and proof alterations; `property-findings.md` records the counts and the seeded mutations that made each changed property fail.

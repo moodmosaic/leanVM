@@ -71,12 +71,14 @@ def bytes (bs : List UInt8) : List String := bs.map fun b ↦ toString b.toNat
 
 /-- A 64-bit word: small ones often, any one otherwise; it shrinks to `0`. -/
 def genLane : Gen UInt64 :=
-  Gen.choice [Gen.integral (.exponential 0 (UInt64.ofNat (2 ^ 64 - 1))),
+  Gen.choice [Gen.integral (.constant 0 3),
+    Gen.integral (.exponential 0 (UInt64.ofNat (2 ^ 64 - 1))),
     Gen.integral (.constant 0 (UInt64.ofNat (2 ^ 64 - 1)))]
 
 /-- A word below `2^32`, the field map's images. -/
 def genLane32 : Gen UInt64 :=
-  Gen.choice [Gen.integral (.exponential 0 (UInt64.ofNat (2 ^ 32 - 1))),
+  Gen.choice [Gen.integral (.constant 0 3),
+    Gen.integral (.exponential 0 (UInt64.ofNat (2 ^ 32 - 1))),
     Gen.integral (.constant 0 (UInt64.ofNat (2 ^ 32 - 1)))]
 
 def genK : Gen K := K.ofLane <$> genLane
@@ -88,6 +90,9 @@ def genE : Gen E := do
   pure (E.ofLimbs a b c)
 
 def genByte : Gen UInt8 := Gen.integral (.constant 0 255)
+
+/-- Whether an `E` word is zero. -/
+def zeroE (x : E) : Bool := x.c0.lane == 0 && x.c1.lane == 0 && x.c2.lane == 0
 
 /-- Eight `E`s. -/
 def gen8E : Gen (List E) := Gen.list (.singleton 8) genE
@@ -209,6 +214,8 @@ def x8 (rust : Driver) : Property IO := propertyM do
   pure do
     let ab := a.flatMap eWords
     let bb := b.flatMap eWords
+    classify "a zero input lane" (a.any zeroE || b.any zeroE || c.any zeroE)
+    classify "a zero input K word" (k.any (·.lane == 0))
     (← rust.ask ["caps"]) === "x8 p8-avx512 gfni"
     (← rust.ask (["x8mul"] ++ ab ++ bb)) === scalars (products a b)
     (← rust.ask (["x8sum"] ++ ab ++ bb)) === line (sum8 (products a b))
@@ -229,6 +236,9 @@ def p8 (rust : Driver) : Property IO := propertyM do
     let ab := a.flatMap eWords
     let bb := b.flatMap eWords
     let absum := a.zipWith (· + ·) b
+    classify "a zero input lane" (a.any zeroE || b.any zeroE || c.any zeroE || d.any zeroE)
+    classify "a zero input K word" (k.any (·.lane == 0))
+    classify "a scalar fits in K (top limb zero)" (r.c2.lane == 0)
     (← rust.ask (["p8mul"] ++ ab ++ bb)) === scalars (products a b)
     (← rust.ask (["p8sum"] ++ ab ++ bb)) === line (sum8 (products a b))
     (← rust.ask (["p8lanes"] ++ ab ++ bb)) === scalars (products a b)
@@ -248,11 +258,17 @@ def p8 (rust : Driver) : Property IO := propertyM do
 same rows given as columns. -/
 def bitfolds (rust : Driver) : Property IO := propertyM do
   let w ← forAllWith (reprStr ∘ List.flatMap eWords) (Gen.list (.singleton 64) genE)
-  let n ← forAll (Gen.choice [Gen.nat (.linear 1 3), Gen.nat (.constant 1 64)])
+  let n ← forAll <| Gen.frequency [
+    (3, Gen.nat (.linear 1 3)), (1, pure 7), (1, pure 8), (1, pure 9),
+    (1, pure 63), (1, pure 64), (1, Gen.nat (.constant 1 64))]
   let rows ← forAllWith (reprStr ∘ List.flatMap bytes) (genRows n)
   pure do
     let ws := w.flatMap eWords
     let rs := rows.flatMap bytes
+    classify "one to three rows" (n ≤ 3)
+    cover 20 "rows not a multiple of 8" (n % 8 != 0)
+    cover 2 "full block of 64 rows" (n == 64)
+    classify "more than one row" (1 < n)
     (← rust.ask (["bfold"] ++ ws ++ rs)) === scalars (foldRows w rows) ++ " 1"
     let cols := (List.range 8).map fun j ↦
       (List.range 64).map fun p ↦ (rows.getD p []).getD j 0
@@ -268,6 +284,8 @@ def slanes (rust : Driver) : Property IO := propertyM do
   pure do
     let ab := a.flatMap eWords
     let bb := b.flatMap eWords
+    classify "a zero input lane" (a.any zeroE || b.any zeroE || c.any zeroE)
+    classify "a zero input K word" (k.any (·.lane == 0))
     (← rust.ask (["s8mul"] ++ ab ++ bb)) === scalars (products a b)
     (← rust.ask (["s8sum"] ++ ab ++ bb)) === line (sum8 (products a b))
     (← rust.ask (["s8base"] ++ (c.flatMap eWords) ++ (k.map kWord))) === scalars (mixed c k)
@@ -283,6 +301,8 @@ def clmuls (rust : Driver) : Property IO := propertyM do
     let pw := p.map lane
     let qw := q.map lane
     let lo := p.zipWith (fun a b ↦ (clmul a b).1) q
+    cover 20 "a zero input word" (p.contains 0 || q.contains 0 || u == 0 || v == 0)
+    classify "a small input word" (p.any (· ≤ 3) || q.any (· ≤ 3))
     let hi := p.zipWith (fun a b ↦ (clmul a b).2) q
     (← rust.ask (["clmul"] ++ pw ++ qw)) === lanes lo
     (← rust.ask (["wide"] ++ pw ++ qw))
@@ -290,7 +310,8 @@ def clmuls (rust : Driver) : Property IO := propertyM do
     (← rust.ask (["mwide", lane u, lane v])) === lanes ((clmul u v).1 :: (clmul u v).2 :: [])
 
 /-- A byte as a word. -/
-def genByteW : Gen UInt64 := Gen.integral (.constant 0 255)
+def genByteW : Gen UInt64 :=
+  Gen.choice [Gen.integral (.constant 0 3), Gen.integral (.constant 0 255)]
 
 /-- The byte operations: the byte and field maps, the three transposes. -/
 def byteops (rust : Driver) : Property IO := propertyM do
@@ -300,6 +321,10 @@ def byteops (rust : Driver) : Property IO := propertyM do
   let rows ← forAllWith (reprStr ∘ List.flatMap (List.map lane)) (Gen.list (.singleton 8) gen8W)
   let trows ← forAllWith (reprStr ∘ List.flatMap (List.map lane)) (Gen.list (.singleton 16) gen8W)
   pure do
+    classify "byte map images include a zero" (images.any (· == 0))
+    classify "field map images include a zero" (fimages.any (· == 0))
+    classify "a zero byte map image" (images.contains 0)
+    classify "a small byte map image" (images.any (· ≤ 3))
     (← rust.ask (["mapb"] ++ (images.map lane) ++ (x.map lane)))
       === lanes (x.map fun w ↦
         (List.range 8).map (fun n ↦
@@ -321,11 +346,13 @@ def main (args : List String) : IO UInt32 := do
   let path := args.head?.getD "scripts/kernel-property/target/release/leanvm-kernel-property"
   let rust ← KernelProperty.Driver.start path
   let cases (p : Property IO) : Property IO := (args[1]?.bind String.toNat?).elim p p.withTests
+  let select ← Selection.fromEnv
   let ok ← checkGroup "the vector kernels against the Lean definitions" [
     ("the experimental x8, coefficient layout", cases (KernelProperty.x8 rust)),
     ("the experimental f192x8, plane layout", cases (KernelProperty.p8 rust)),
-    ("the experimental bit folds", cases (KernelProperty.bitfolds rust)),
+    ("the experimental bit folds", (cases (KernelProperty.bitfolds rust)).withCoverFrom 100),
     ("the stable lanes", cases (KernelProperty.slanes rust)),
-    ("the carry-less word products", cases (KernelProperty.clmuls rust)),
+    ("the carry-less word products", (cases (KernelProperty.clmuls rust)).withCoverFrom 100),
     ("the byte operations", cases (KernelProperty.byteops rust))]
+    (select := select)
   return if ok then 0 else 1

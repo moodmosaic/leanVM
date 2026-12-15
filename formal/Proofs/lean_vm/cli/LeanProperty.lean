@@ -19,15 +19,18 @@ open Hedgehog LeanVMTests.Property
 
 def main (args : List String) : IO UInt32 := do
   let cases (p : Property Id) : Property Id := (args.head?.bind String.toNat?).elim p p.withTests
+  let select ← Selection.fromEnv
   let readers ← checkGroup "the drivers' readers of test cases" [
     ("hexadecimal digits", cases Readers.hexDigits),
-    ("bits of bytes", cases Readers.bitsOfBytes)]
+    ("bits of bytes", cases Readers.bitsOfBytes)] (select := select)
   let files ← checkGroup "the verifier's files" [
     ("a bytecode is decoded back", cases Files.wordsRoundTrip),
     ("a public input is decoded back", cases Files.digestRoundTrip),
     ("a bytecode is whole words", cases Files.wordsAreWholeWords),
-    ("a public input is 32 bytes", cases Files.digestIsThirtyTwoBytes),
-    ("the two readers agree", cases Files.readersAgree)]
+    ("a public input is 32 bytes", (cases Files.digestIsThirtyTwoBytes).withCoverFrom 50),
+    ("the two readers agree", cases Files.readersAgree)] (select := select)
   let sponge ← checkGroup "the duplex sponge against a model of its queue" [
-    ("the sponge agrees with its queue", cases (Sponge.machine.property (.linear 1 60)))]
+    ("the sponge agrees with its queue",
+      (cases (Sponge.machine.property (.linear 1 60))).withCoverFrom 100)]
+    (select := select)
   return if readers && files && sponge then 0 else 1
