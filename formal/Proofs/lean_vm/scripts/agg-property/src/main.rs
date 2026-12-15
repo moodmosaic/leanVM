@@ -49,7 +49,7 @@ struct Session {
     proofs: Vec<(AggregateClaims, AggregateProof)>,
     xmss: HashMap<u8, (lean_xmss::LeanXmssExpandedSecretKey, lean_xmss::LeanXmssPublicKey)>,
     /// A leanSPHINCS public key's bytes to its signer number, the key's 32-byte seed.
-    sphincs_signer: HashMap<[u8; 32], u8>,
+    sphincs_signer: HashMap<[u8; 40], u8>,
 }
 
 type Pairs = Vec<(u8, u8)>;
@@ -112,12 +112,12 @@ impl Session {
         for (k, m) in pairs(sphincs)? {
             let public = lean_sphincs::key_gen(&[k; 32]);
             self.sphincs_signer.insert(public.to_bytes(), k);
-            raw_sphincs.push((public, [m; 32], lean_sphincs::sign(&[k; 32], &[m; 32])));
+            raw_sphincs.push((public, [m; 40], lean_sphincs::sign(&[k; 32], &[m; 40])));
         }
         let mut raw_xmss = Vec::new();
         for (k, m) in pairs(xmss)? {
             let (secret, public) = self.xmss_key(k);
-            raw_xmss.push((*public, [m; 32], lean_xmss::sign(secret, &[m; 32], m as u32)));
+            raw_xmss.push((*public, [m; 40], lean_xmss::sign(secret, &[m; 40], m as u32)));
         }
         let matrix = blob(da)?;
         let output = match &declare {
@@ -151,9 +151,9 @@ impl Session {
         let mut claims = AggregateClaims {
             lean_sphincs: sphincs
                 .iter()
-                .map(|&(k, m)| (lean_sphincs::key_gen(&[k; 32]), [m; 32]))
+                .map(|&(k, m)| (lean_sphincs::key_gen(&[k; 32]), [m; 40]))
                 .collect(),
-            lean_xmss: xmss.iter().map(|&(k, m)| (self.xmss_key(k).1, [m; 32])).collect(),
+            lean_xmss: xmss.iter().map(|&(k, m)| (self.xmss_key(k).1, [m; 40])).collect(),
             da_commitment: blob(da)?.map(|matrix| matrix.commitment()),
         };
         if sorted {
@@ -173,8 +173,8 @@ impl Session {
                 self.node(children, sphincs, xmss, da, Some(declare))?
             }
             ["sorted", sphincs, xmss] => {
-                let s = pairs(sphincs)?.into_iter().map(|(k, m)| ((lean_sphincs::key_gen(&[k; 32]), [m; 32]), (k, m)));
-                let x = pairs(xmss)?.into_iter().map(|(k, m)| ((self.xmss_key(k).1, [m; 32]), (k, m)));
+                let s = pairs(sphincs)?.into_iter().map(|(k, m)| ((lean_sphincs::key_gen(&[k; 32]), [m; 40]), (k, m)));
+                let x = pairs(xmss)?.into_iter().map(|(k, m)| ((self.xmss_key(k).1, [m; 40]), (k, m)));
                 format!("s={};x={}", list(&in_order(s.collect())), list(&in_order(x.collect())))
             }
             ["claims", n] => {
@@ -182,12 +182,12 @@ impl Session {
                 let (claims, _) = self.proofs.get(n).ok_or("no such proof")?;
                 // A signer's number is the seed of its key's 32 bytes; the message's is its own
                 // first one.
-                let xmss_signer: HashMap<[u8; 32], u8> = self
+                let xmss_signer: HashMap<[u8; 40], u8> = self
                     .xmss
                     .iter()
                     .map(|(k, (_, public))| (public.to_bytes(), *k))
                     .collect();
-                let of = |map: &HashMap<[u8; 32], u8>, k: &[u8; 32]| map.get(k).copied();
+                let of = |map: &HashMap<[u8; 40], u8>, k: &[u8; 40]| map.get(k).copied();
                 let sphincs: Vec<(u8, u8)> = claims
                     .lean_sphincs
                     .iter()
@@ -207,8 +207,8 @@ impl Session {
                 let [(k, m)] = pairs(claim)?[..] else {
                     return Err("one claim".into());
                 };
-                let signature = lean_sphincs::sign(&[k; 32], &[m.wrapping_add(1); 32]);
-                let raw = vec![(lean_sphincs::key_gen(&[k; 32]), [m; 32], signature)];
+                let signature = lean_sphincs::sign(&[k; 32], &[m.wrapping_add(1); 40]);
+                let raw = vec![(lean_sphincs::key_gen(&[k; 32]), [m; 40], signature)];
                 match aggregate(&[], Vec::new(), raw, None, OutputClaims::All, 2) {
                     Ok((claims, proof)) => format!("ok verifies={}", proof.verify(&claims)),
                     Err(error) => format!("error {error:?}"),
@@ -234,7 +234,7 @@ impl Session {
                     bytes[position] = byte;
                     Some(())
                 };
-                let mut message = [m; 32];
+                let mut message = [m; 40];
                 match *scheme {
                     "s" => {
                         let mut key = lean_sphincs::key_gen(&[k; 32]).to_bytes();

@@ -6,13 +6,13 @@
 //!                              the guest ran on: `sphincs`, `xmss`, `blob`, `both` (a signature of
 //!                              each scheme and a blob), or `parent` (a node over two such children);
 //!                              prints the hint streams, `name:entries:words` each
-//!     change STREAM ENTRY WORD c0 c1   run the guest on the kept witness with one word of one entry
-//!                              of one stream set to the word of limbs `c0`, `c1`: `refused <why>`,
-//!                              `accepted`, or `same` if the word was that already
+//!     change STREAM ENTRY WORD c0 c1 c2   run the guest on the kept witness with one word of one
+//!                              entry of one stream set to the word of limbs `c0`, `c1`, `c2`:
+//!                              `refused <why>`, `accepted`, or `same` if the word was that already
 //!     flip STREAM ENTRY WORD BIT   run it with one bit of that word flipped (0..63 limb 0, 64..127
-//!                              limb 1): likewise
+//!                              limb 1, 128..191 limb 2): likewise
 //!     swap STREAM ENTRY OTHER  run it with two entries of one stream exchanged: likewise
-//!     prove STREAM ENTRY WORD c0 c1    as `change`, then prove and verify what was accepted:
+//!     prove STREAM ENTRY WORD c0 c1 c2    as `change`, then prove and verify what was accepted:
 //!                              `proved`, or what refused
 //!
 //! Streams, entries and words are numbers, as `capture` printed them. A panic is printed as
@@ -24,7 +24,7 @@ use std::sync::Mutex;
 
 use aggregation::{AggregateClaims, AggregateProof, OutputClaims, aggregate, unified_guest};
 use stable_lean_vm_core::{StableProver, cpu};
-use stable_primitives::field::F128;
+use stable_primitives::field::F192;
 use verifier::E;
 
 type Witness = Vec<(String, Vec<Vec<E>>)>;
@@ -73,7 +73,7 @@ type Node = (AggregateClaims, AggregateProof);
 
 /// A node of signer `k`: its leanSPHINCS signature, its leanXMSS signature, its blob, as asked.
 fn leaf(k: u8, sphincs: bool, xmss: bool, blob: bool) -> Result<Node, String> {
-    let message = [k; 32];
+    let message = [k; 40];
     let raw_sphincs = if sphincs {
         vec![(lean_sphincs::key_gen(&[k; 32]), message, lean_sphincs::sign(&[k; 32], &message))]
     } else {
@@ -97,11 +97,13 @@ fn leaf(k: u8, sphincs: bool, xmss: bool, blob: bool) -> Result<Node, String> {
         .map_err(|e| format!("{e:?}"))
 }
 
-fn to_f128(witness: &Witness) -> Vec<(String, Vec<Vec<F128>>)> {
+fn to_f192(witness: &Witness) -> Vec<(String, Vec<Vec<F192>>)> {
     witness
         .iter()
         .map(|(name, entries)| {
-            let entries = entries.iter().map(|entry| entry.iter().map(|x| F128::new(x.c0, x.c1)).collect());
+            let entries = entries
+                .iter()
+                .map(|entry| entry.iter().map(|x| F192::new(x.c0, x.c1, x.c2)).collect());
             (name.clone(), entries.collect())
         })
         .collect()
@@ -109,8 +111,8 @@ fn to_f128(witness: &Witness) -> Vec<(String, Vec<Vec<F128>>)> {
 
 /// Run the guest on a witness: `accepted`, or why it was refused; with `prove`, prove and verify too.
 fn guest(witness: &Witness, public_input: [E; 2], prove: bool) -> String {
-    let public = public_input.map(|x| F128::new(x.c0, x.c1));
-    let witness = to_f128(witness);
+    let public = public_input.map(|x| F192::new(x.c0, x.c1, x.c2));
+    let witness = to_f192(witness);
     if let Err(error) = cpu::execute(unified_guest(), &witness, public) {
         return format!("refused {:?} at {}", error.fault, error.site).replace('\n', " ").chars().take(300).collect();
     }
@@ -159,36 +161,44 @@ fn run(line: &[&str]) -> Result<String, String> {
                 .collect::<Vec<_>>()
                 .join(" ")
         }
-        [op @ ("change" | "prove"), stream, entry, word, c0, c1] => {
+        [op @ ("change" | "prove"), stream, entry, word, c0, c1, c2] => {
             let captured = CAPTURED.lock().unwrap();
             let (witness, public_input) = captured.as_ref().ok_or("nothing captured")?;
             let mut witness = witness.clone();
             let entries = &mut witness.get_mut(number(stream)?).ok_or("no such stream")?.1;
             let entry = entries.get_mut(number(entry)?).ok_or("no such entry")?;
             let slot = entry.get_mut(number(word)?).ok_or("no such word")?;
-            let value = E::new(c0.parse().map_err(|_| "not a limb")?, c1.parse().map_err(|_| "not a limb")?);
+            let value = E::new(
+                c0.parse().map_err(|_| "not a limb")?,
+                c1.parse().map_err(|_| "not a limb")?,
+                c2.parse().map_err(|_| "not a limb")?,
+            );
             if *slot == value {
                 return Ok("same".into());
             }
             *slot = value;
             guest(&witness, *public_input, *op == "prove")
         }
-        ["change2", s1, e1, w1, s2, e2, w2, c0, c1, c2, c3] => {
+        ["change2", s1, e1, w1, s2, e2, w2, c0, c1, c2, c3, c4, c5] => {
             // Two words of two hints changed at once: the guest's verdict on the pair.
             let captured = CAPTURED.lock().unwrap();
             let (witness, public_input) = captured.as_ref().ok_or("nothing captured")?;
             let mut witness = witness.clone();
-            let mut set = |s: &str, e: &str, w: &str, c0: &str, c1: &str| -> Result<bool, String> {
+            let mut set = |s: &str, e: &str, w: &str, c0: &str, c1: &str, c2: &str| -> Result<bool, String> {
                 let entries = &mut witness.get_mut(number(s)?).ok_or("no such stream")?.1;
                 let entry = entries.get_mut(number(e)?).ok_or("no such entry")?;
                 let slot = entry.get_mut(number(w)?).ok_or("no such word")?;
-                let value = E::new(c0.parse().map_err(|_| "not a limb")?, c1.parse().map_err(|_| "not a limb")?);
+                let value = E::new(
+                    c0.parse().map_err(|_| "not a limb")?,
+                    c1.parse().map_err(|_| "not a limb")?,
+                    c2.parse().map_err(|_| "not a limb")?,
+                );
                 let same = *slot == value;
                 *slot = value;
                 Ok(same)
             };
-            let same1 = set(s1, e1, w1, c0, c1)?;
-            let same2 = set(s2, e2, w2, c2, c3)?;
+            let same1 = set(s1, e1, w1, c0, c1, c2)?;
+            let same2 = set(s2, e2, w2, c3, c4, c5)?;
             if same1 && same2 {
                 return Ok("same".into());
             }
@@ -201,8 +211,14 @@ fn run(line: &[&str]) -> Result<String, String> {
             let entries = &mut witness.get_mut(number(stream)?).ok_or("no such stream")?.1;
             let entry = entries.get_mut(number(entry)?).ok_or("no such entry")?;
             let slot = entry.get_mut(number(word)?).ok_or("no such word")?;
-            let bit = number(bit)? % 128;
-            *slot = if bit < 64 { E::new(slot.c0 ^ (1 << bit), slot.c1) } else { E::new(slot.c0, slot.c1 ^ (1 << (bit - 64))) };
+            let bit = number(bit)? % 192;
+            *slot = if bit < 64 {
+                E::new(slot.c0 ^ (1 << bit), slot.c1, slot.c2)
+            } else if bit < 128 {
+                E::new(slot.c0, slot.c1 ^ (1 << (bit - 64)), slot.c2)
+            } else {
+                E::new(slot.c0, slot.c1, slot.c2 ^ (1 << (bit - 128)))
+            };
             guest(&witness, *public_input, false)
         }
         ["swap", stream, entry, other] => {
