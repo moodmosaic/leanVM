@@ -16,6 +16,7 @@ dependencies = [
  "experimental_parallel",
  "fiat_shamir_prover",
  "keccak256",
+ "verifier",
 ]
 
 [[package]]

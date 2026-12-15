@@ -61,8 +61,9 @@ def lanes (ws : List UInt64) : String := " ".intercalate (ws.map lane)
 /-- A `K` word's lane. -/
 def kWord (a : K) : String := lane a.lane
 
-/-- An `E` scalar's two limbs. -/
-def eWords (x : E) : List String := [kWord (x.limb 0), kWord (x.limb 1)]
+/-- An `E` scalar's three limbs. -/
+def eWords (x : E) : List String :=
+  [kWord (x.limb 0), kWord (x.limb 1), kWord (x.limb 2)]
 
 /-- Bytes in hexadecimal, `-` for none. -/
 def hex (bytes : List UInt8) : String :=
@@ -80,7 +81,11 @@ def genLane : Gen UInt64 :=
 
 def genK : Gen K := K.ofLane <$> genLane
 
-def genE : Gen E := Gen.zipWith E.ofLimbs genK genK
+def genE : Gen E := do
+  let a ← genK
+  let b ← genK
+  let c ← genK
+  pure (E.ofLimbs a b c)
 
 def genByte : Gen UInt8 := Gen.integral (.constant 0 255)
 
@@ -316,7 +321,7 @@ def hasher (rust : Driver) : StateMachine (List UInt8) Hashing Unit IO where
 /-- What a sponge is asked. -/
 inductive Asking where
   /-- Absorb a scalar. -/
-  | observe (c0 c1 : UInt64)
+  | observe (c0 c1 c2 : UInt64)
   /-- Squeeze a challenge. -/
   | sample
   /-- Grind `bits` bits of proof of work. -/
@@ -335,7 +340,7 @@ structure Seeded where
 def keccak (state : KeccakState) : Id KeccakState := pure (keccakF1600 state)
 
 /-- A nonce as the scalar the Rust absorbs: the nonce in limb `0`. -/
-def nonceScalar (nonce : Nat) : E := E.ofLimbs (K.ofLane (UInt64.ofNat nonce)) 0
+def nonceScalar (nonce : Nat) : E := E.ofLimbs (K.ofLane (UInt64.ofNat nonce)) 0 0
 
 /-- Whether the low `bits` bits of a lane are zero. -/
 def lowBitsZero (bits : Nat) (w : UInt64) : Bool := w.toNat % 2 ^ bits == 0
@@ -347,13 +352,13 @@ def sponge (rust : Driver) : StateMachine Seeded Asking Sponge IO where
     <$> Gen.list (.singleton 4) genLane <*> Gen.list (.singleton 4) genLane
   transitions s :=
     if s.ground then pure .sample
-    else Gen.frequency [(4, .observe <$> genLane <*> genLane), (3, pure .sample),
+    else Gen.frequency [(4, .observe <$> genLane <*> genLane <*> genLane), (3, pure .sample),
       (1, .grind <$> Gen.nat (.constant 0 6))]
   preconditions s
     | .sample => true
     | _ => !s.ground
   apply s
-    | .observe _ _ => s
+    | .observe _ _ _ => s
     | .sample => { s with ground := false }
     | .grind bits => { s with ground := bits != 0 }
   initSut s := do
@@ -363,9 +368,9 @@ def sponge (rust : Driver) : StateMachine Seeded Asking Sponge IO where
     let digest (ws : List UInt64) : Digest256 := Vector.ofFn fun i : Fin 4 ↦ ws.getD i.val 0
     pure ⟨keccakF1600 (seedInput (digest s.iv) (digest s.publicInput)), [], none⟩
   applySut model _ _
-    | .observe c0 c1 => do
-      (← rust.ask ["sobserve", lane c0, lane c1]) === "ok"
-      pure (absorb keccak model (E.ofLimbs (K.ofLane c0) (K.ofLane c1)) dsObserve)
+    | .observe c0 c1 c2 => do
+      (← rust.ask ["sobserve", lane c0, lane c1, lane c2]) === "ok"
+      pure (absorb keccak model (E.ofLimbs (K.ofLane c0) (K.ofLane c1) (K.ofLane c2)) dsObserve)
     | .sample => do
       let (challenge, model) := squeeze keccak model
       (← rust.ask ["ssample"]) === " ".intercalate (eWords challenge)

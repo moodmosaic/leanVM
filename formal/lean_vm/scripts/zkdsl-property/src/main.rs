@@ -40,15 +40,15 @@ fn hex(bytes: &[u8]) -> String {
 /// One prover tree's `exec` and `prove`.
 macro_rules! tree {
     ($name:ident, $core:ident, $primitives:ident) => {
-        fn $name(prove: bool, program: &isa::Program, input: [u64; 4],
-                 limbs: &[(String, Vec<Vec<[u64; 2]>>)], export: Option<&str>) -> String {
+        fn $name(prove: bool, program: &isa::Program, input: [u64; 6],
+                 limbs: &[(String, Vec<Vec<[u64; 3]>>)], export: Option<&str>) -> String {
             use $core::cpu;
-            use $primitives::field::F128;
-            let public = [F128::new(input[0], input[1]), F128::new(input[2], input[3])];
-            let witness: Vec<(String, Vec<Vec<F128>>)> = limbs
+            use $primitives::field::F192;
+            let public = [F192::new(input[0], input[1], input[2]), F192::new(input[3], input[4], input[5])];
+            let witness: Vec<(String, Vec<Vec<F192>>)> = limbs
                 .iter()
                 .map(|(name, entries)| {
-                    (name.clone(), entries.iter().map(|e| e.iter().map(|&[lo, hi]| F128::new(lo, hi)).collect()).collect())
+                    (name.clone(), entries.iter().map(|e| e.iter().map(|&[lo, hi, c2]| F192::new(lo, hi, c2)).collect()).collect())
                 })
                 .collect();
             if !prove {
@@ -83,11 +83,11 @@ tree!(stable, stable_lean_vm_core, stable_primitives);
 tree!(experimental, experimental_lean_vm_core, experimental_primitives);
 
 fn run(line: &[&str]) -> Result<String, String> {
-    let (op, tree, source, p0, p1, p2, p3, export, rest) = match line {
-        [op, tree, source, p0, p1, p2, p3, dir, rest @ ..] if *op == "export" =>
-            (op, tree, source, p0, p1, p2, p3, Some(*dir), rest),
-        [op, tree, source, p0, p1, p2, p3, rest @ ..] =>
-            (op, tree, source, p0, p1, p2, p3, None, rest),
+    let (op, tree, source, p0, p1, p2, p3, p4, p5, export, rest) = match line {
+        [op, tree, source, p0, p1, p2, p3, p4, p5, dir, rest @ ..] if *op == "export" =>
+            (op, tree, source, p0, p1, p2, p3, p4, p5, Some(*dir), rest),
+        [op, tree, source, p0, p1, p2, p3, p4, p5, rest @ ..] =>
+            (op, tree, source, p0, p1, p2, p3, p4, p5, None, rest),
         _ => return Err(format!("unknown command: {}", line.join(" "))),
     };
     let prove = match (*op, export) {
@@ -95,10 +95,10 @@ fn run(line: &[&str]) -> Result<String, String> {
         ("prove", None) | ("export", Some(_)) => true,
         _ => return Err(format!("unknown command: {op}")),
     };
-    let input = [word(p0)?, word(p1)?, word(p2)?, word(p3)?];
-    // The witness stream's entries: `NAME COUNT LO HI ...`, a name's groups its successive
+    let input = [word(p0)?, word(p1)?, word(p2)?, word(p3)?, word(p4)?, word(p5)?];
+    // The witness stream's entries: `NAME COUNT LO HI C2 ...`, a name's groups its successive
     // entries, in the order the program's `hint_witness` calls pop them.
-    let mut witness: Vec<(String, Vec<Vec<[u64; 2]>>)> = Vec::new();
+    let mut witness: Vec<(String, Vec<Vec<[u64; 3]>>)> = Vec::new();
     let mut i = 0;
     while i < rest.len() {
         let name = rest[i].to_string();
@@ -106,18 +106,22 @@ fn run(line: &[&str]) -> Result<String, String> {
             .get(i + 1)
             .and_then(|s| s.parse().ok())
             .ok_or("a witness entry without a count")?;
-        if rest.len() < i + 2 + 2 * count {
+        if rest.len() < i + 2 + 3 * count {
             return Err("a witness entry without its values".into());
         }
         let mut entry = Vec::new();
         for k in 0..count {
-            entry.push([word(rest[i + 2 + 2 * k])?, word(rest[i + 3 + 2 * k])?]);
+            entry.push([
+                word(rest[i + 2 + 3 * k])?,
+                word(rest[i + 3 + 3 * k])?,
+                word(rest[i + 4 + 3 * k])?,
+            ]);
         }
         match witness.iter_mut().find(|(n, _)| *n == name) {
             Some((_, entries)) => entries.push(entry),
             None => witness.push((name, vec![entry])),
         }
-        i += 2 + 2 * count;
+        i += 2 + 3 * count;
     }
     let text = std::fs::read_to_string(source).map_err(|e| format!("{source}: {e}"))?;
     let ast = match catch_unwind(AssertUnwindSafe(|| zkdsl_compiler::parse(&text))) {

@@ -76,23 +76,25 @@ def streamsOf (line : String) : List Stream :=
 /-- A change of one word: a bit flipped, or the word replaced. -/
 inductive Change where
   | flip (bit : Nat)
-  | set (c0 c1 : Nat)
+  | set (c0 c1 c2 : Nat)
   deriving Repr
 
 def genChange : Gen Change :=
-  Gen.choice [.flip <$> Gen.nat (.constant 0 127),
-    .set <$> Gen.element [0, 1, 2] <*> Gen.element [0, 1],
-    .set <$> Gen.nat (.exponential 0 (2 ^ 64 - 1)) <*> Gen.nat (.exponential 0 (2 ^ 64 - 1))]
+  Gen.choice [.flip <$> Gen.nat (.constant 0 191),
+    .set <$> Gen.element [0, 1, 2] <*> Gen.element [0, 1] <*> Gen.element [0, 1],
+    .set <$> Gen.nat (.exponential 0 (2 ^ 64 - 1)) <*> Gen.nat (.exponential 0 (2 ^ 64 - 1))
+      <*> Gen.nat (.exponential 0 (2 ^ 64 - 1))]
 
 /-- A replacement of a word, the only kind `change2` carries. -/
-def genSet : Gen Change := .set <$> Gen.element [0, 1, 2] <*> Gen.element [0, 1]
+def genSet : Gen Change :=
+  .set <$> Gen.element [0, 1, 2] <*> Gen.element [0, 1] <*> Gen.element [0, 1]
 
 /-- The verdict on one word changed: `same` counts as not a change. -/
 def verdict (rust : Driver) (stream entry word : Nat) (change : Change) : TestT IO String := do
   let position := [toString stream, toString entry, toString word]
   evalIO <| rust.send <| match change with
     | .flip bit => ["flip"] ++ position ++ [toString bit]
-    | .set c0 c1 => ["change"] ++ position ++ [toString c0, toString c1]
+    | .set c0 c1 c2 => ["change"] ++ position ++ [toString c0, toString c1, toString c2]
 
 /-- Whether the guest accepts the witness with one word changed (`same` counts as refused: nothing
 was changed, and so does a word past the entry's end). -/
@@ -100,7 +102,7 @@ def accepts (rust : Driver) (stream entry word : Nat) (change : Change) : TestT 
   let position := [toString stream, toString entry, toString word]
   let answer ← evalIO <| rust.send <| match change with
     | .flip bit => ["flip"] ++ position ++ [toString bit]
-    | .set c0 c1 => ["change"] ++ position ++ [toString c0, toString c1]
+    | .set c0 c1 c2 => ["change"] ++ position ++ [toString c0, toString c1, toString c2]
   -- Entries of one stream differ in length: a word past an entry's end is no change.
   if answer == "error no such word" then pure false
   else if answer.startsWith "error" || answer.startsWith "panic" then failWith answer
@@ -127,7 +129,7 @@ def hints (rust : Driver) (streams : List Stream) : Property IO := propertyM do
           ensure (← also sibling) "a cap node is free and its sibling is not"
       | "merkle_cap_active" =>
         if word ≥ 2 then
-          ensure (!(← accepts rust index entry word (.set 0 0))) "a flag of a cap node is free"
+          ensure (!(← accepts rust index entry word (.set 0 0 0))) "a flag of a cap node is free"
       | "block_group_order" => ensure (9 ≤ word && word ≤ 17) "a group's rank is free"
       | _ => failWith "the guest accepts a changed hint"
 
@@ -149,10 +151,10 @@ def twoWords (rust : Driver) (streams : List Stream) : Property IO := propertyM 
   pure do
     annotate s!"stream {s1.name} and {s2.name}"
     let pair := match c1 with
-      | .set c0 c1 => match c2 with
-        | .set d0 d1 =>
+      | .set a0 a1 a2 => match c2 with
+        | .set b0 b1 b2 =>
           ["change2"] ++ [toString i1, toString e1, toString w1, toString i2, toString e2, toString w2]
-            ++ [toString c0, toString c1, toString d0, toString d1]
+            ++ [toString a0, toString a1, toString a2, toString b0, toString b1, toString b2]
         | .flip _ => [""]
       | .flip _ => [""]
     let answer ← evalIO (rust.send pair)

@@ -2,7 +2,7 @@
 
 What the generated-input tests ([lean-hedgehog](https://github.com/hedgehogqa/lean-hedgehog)) found in the Rust, with how to see each again. In short: no bug. The Rust agreed with the Lean definitions on every input but one, a panic no proof reaches (1 below, since fixed on `main`), and the recursion guest refused every changed hint but the words it never reads (2 below).
 
-The tests are `formal/lean_vm/tests/LeanVMTests/Property/` (Lean alone, run by `lake exe lean-property`) and seven drivers that run the Rust beside the Lean definitions, each with a Rust harness on a line protocol:
+The tests are `formal/lean_vm/tests/LeanVMTests/Property/` (Lean alone, run by `lake exe lean-property`) and seven drivers that run the Rust beside the Lean definitions, each with a Rust harness on a line protocol. The property README is `formal/lean_vm/tests/LeanVMTests/Property/README.md`.
 
 | driver | harness | what it compares |
 | --- | --- | --- |
@@ -12,7 +12,7 @@ The tests are `formal/lean_vm/tests/LeanVMTests/Property/` (Lean alone, run by `
 | `lake exe da-property` | `scripts/da-property` | LeanDA's codewords, commitments and cell openings against the statement's |
 | `lake exe agg-property` | `scripts/agg-property` | the aggregation through the public API: which claims a proof verifies for, bad children, altered signatures |
 | `lake exe guest-property` | `scripts/guest-property` | the recursion guest on honest witnesses with one hint word changed, or two |
-| `lake exe kernel-property` | `scripts/kernel-property` | the vector kernels: the experimental `x8` and `f128x8`, the bit folds, the stable lanes, the word products, the byte operations |
+| `lake exe kernel-property` | `scripts/kernel-property` | the vector kernels: the experimental `x8` and `f192x8`, the bit folds, the stable lanes, the word products, the byte operations |
 
 To build and run one, from `formal/lean_vm`:
 
@@ -27,7 +27,9 @@ Each driver's docstring gives its own commands. A failing check prints the small
 
 ## What `main` removed or changed, and the tests that followed
 
-The suite was rebased onto `b55aa8f1cd` (2026-12-11). A test whose subject is gone is gone too, and one whose subject changed follows it:
+The suite was rebased onto `41b5671cc7` (2026-12-15): `E` is now a 192-bit field of three limbs, so the property drivers, the generators, the Rust harness protocols and the guest-word changes carry three limbs; the experimental plane kernel is `f192x8`; and leanSPHINCS and leanXMSS moved to 40-byte messages with their new signature layouts and leanXMSS's 80 chains of length 4. All eight drivers build and pass at small counts on that tree; the long counts in "What agreed, and at how many cases" are from `b55aa8f1cd`.
+
+The suite was first rebased onto `b55aa8f1cd` (2026-12-11). A test whose subject is gone is gone too, and one whose subject changed follows it:
 
 - **The wire encoding** (`crates/verifier/src/wire.rs`, `LeanVM/Wire/`, `cli/WireDiff.lean`, `scripts/wire-diff`), in `efe5a080c1`, "proofs as bytes, with pruned Merkle openings". A proof is now its bytes, and only the verifier reads them, the Rust one through a private module. So `wire-property` is removed: there is no decoder to set beside another, and nothing re-encodes. A proof's bytes altered still go to both verifiers in `zkdsl-property`'s third check.
 - **The drivers' sequential readers** (`readLE`, `readK`, `readDigest`, `readCounted`, `readPhases`, `phasesBytes`) and the stream's `decodeScalars`, in the same commit. With them went `Property/Stream.lean`, six properties of `Readers.lean` and two of `Files.lean`. The comparison of two independent readers moved to the bytecode's: `wordsOfBytes` beside `decodeWords`.
@@ -106,7 +108,7 @@ No disagreement, at these counts on `b55aa8f1cd` (2026-12-11, x86-64 with AVX-51
 | `eq_eval`, `eq_table`, `poly_eval`, `mle_eval`, `mle_eval_par`, powers, `fold`, `dot` | 3,000 each |
 | Keccak-f[1600] one and many states, Keccak-256 at once and batched | 3,000 each |
 | streamed `Hasher`, prover's `FiatShamirState` with grind (state machines) | 3,000 sequences each |
-| the vector kernels: `x8`, `f128x8`, the bit folds, the stable lanes, the word products, the byte operations | 1,000 each |
+| the vector kernels: `x8`, `f192x8`, the bit folds, the stable lanes, the word products, the byte operations | 1,000 each |
 | leanSPHINCS: signs what verifies; verdicts on altered inputs | 300 each |
 | leanXMSS, a key of twelve leaves: signs what verifies, the same each time; verdicts on altered inputs | 300 each |
 | LeanDA: codewords, commitments, openings altered or not | 20; 6; 20 |

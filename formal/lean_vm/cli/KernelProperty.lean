@@ -54,8 +54,9 @@ def lanes (ws : List UInt64) : String := " ".intercalate (ws.map lane)
 /-- A `K` word's lane. -/
 def kWord (a : K) : String := lane a.lane
 
-/-- An `E` scalar's two limbs. -/
-def eWords (x : E) : List String := [kWord (x.limb 0), kWord (x.limb 1)]
+/-- An `E` scalar's three limbs. -/
+def eWords (x : E) : List String :=
+  [kWord (x.limb 0), kWord (x.limb 1), kWord (x.limb 2)]
 
 /-- An `E` word, as one line has it. -/
 def line (x : E) : String := " ".intercalate (eWords x)
@@ -80,7 +81,11 @@ def genLane32 : Gen UInt64 :=
 
 def genK : Gen K := K.ofLane <$> genLane
 
-def genE : Gen E := Gen.zipWith E.ofLimbs genK genK
+def genE : Gen E := do
+  let a ← genK
+  let b ← genK
+  let c ← genK
+  pure (E.ofLimbs a b c)
 
 def genByte : Gen UInt8 := Gen.integral (.constant 0 255)
 
@@ -318,7 +323,7 @@ def main (args : List String) : IO UInt32 := do
   let cases (p : Property IO) : Property IO := (args[1]?.bind String.toNat?).elim p p.withTests
   let ok ← checkGroup "the vector kernels against the Lean definitions" [
     ("the experimental x8, coefficient layout", cases (KernelProperty.x8 rust)),
-    ("the experimental f128x8, plane layout", cases (KernelProperty.p8 rust)),
+    ("the experimental f192x8, plane layout", cases (KernelProperty.p8 rust)),
     ("the experimental bit folds", cases (KernelProperty.bitfolds rust)),
     ("the stable lanes", cases (KernelProperty.slanes rust)),
     ("the carry-less word products", cases (KernelProperty.clmuls rust)),

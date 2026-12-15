@@ -3,7 +3,7 @@
 //! `lake exe kernel-property` (cli/KernelProperty.lean) can compare them with the Lean
 //! definitions on generated inputs.
 //!
-//! Words are decimal `u64`s. An `E` word is two limbs, low first; a `K` word one limb.
+//! Words are decimal `u64`s. An `E` word is three limbs, low first; a `K` word one limb.
 //! The kernels run as compiled for this CPU: leanVM's `.cargo/config.toml` sets
 //! `target-cpu=native`, so the wide arms are the ones this machine has.
 //!
@@ -13,7 +13,7 @@
 //!     p8mul a.. b..  p8sum a.. b..  p8lanes a.. b..  p8eo a.. b..
 //!     p8base c.. k.. p8bspl c k..  p8xor t.. v..  p8fp a.. b.. t
 //!     p8fl v.. t     p8mt a.. b.. c.. d..  p8ml a.. b..
-//!                              the experimental tree's f128x8, plane layout
+//!                              the experimental tree's f192x8, plane layout
 //!     bfold w.. r..   sixty-four `E` weights, `r..` rows of eight bytes, up to 64
 //!     bcols w.. c..   sixty-four `E` weights, sixty-four rows as eight byte columns
 //!                              the experimental tree's bit folds
@@ -22,7 +22,7 @@
 //!     mapb i.. x..    mapf i.. x..  tbits x..       the byte operations
 //!     twords r..      tbytes r..
 //!
-//! `a..`, `b..`, `c..`, `d..` and `v..` are eight `E` words, sixteen limbs; `t..` two
+//! `a..`, `b..`, `c..`, `d..` and `v..` are eight `E` words, twenty-four limbs; `t..` three
 //! limbs; `k..`, `i..` and `r..` (mapb) `K` words or bytes, one limb each; `p..`, `q..`,
 //! `w..`, `w..` (bfold, bcols) and `x..` as the line says. Results are space-separated
 //! limbs, in the line's element order. A panic is printed as `panic <message>`.
@@ -32,11 +32,11 @@ use std::mem::MaybeUninit;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use experimental_primitives::bit_fold::BitFold;
-use experimental_primitives::field::f128x8 as pf;
+use experimental_primitives::field::f192x8 as pf;
 use experimental_primitives::field::x8 as xf;
-use experimental_primitives::field::{F128 as XE, F64 as XK};
+use experimental_primitives::field::{F64 as XK, F192 as XE};
 use stable_primitives::field::lanes as sl;
-use stable_primitives::field::{F128 as SE, F64 as SK};
+use stable_primitives::field::{F64 as SK, F192 as SE};
 
 /// One command's answer, or its panic.
 fn run(line: &str) -> String {
@@ -156,10 +156,10 @@ fn limbs(rest: &[String], i: &mut usize, n: usize) -> Result<[u64; 128], String>
     Ok(out)
 }
 
-/// Eight `T`s from sixteen limbs, low first.
-fn e8<T, F: Fn(u64, u64) -> T>(rest: &[String], i: &mut usize, mk: F) -> Result<[T; 8], String> {
-    let w = limbs(rest, i, 16)?;
-    Ok(core::array::from_fn(|k| mk(w[2 * k], w[2 * k + 1])))
+/// Eight `T`s from twenty-four limbs, low first.
+fn e8<T, F: Fn(u64, u64, u64) -> T>(rest: &[String], i: &mut usize, mk: F) -> Result<[T; 8], String> {
+    let w = limbs(rest, i, 24)?;
+    Ok(core::array::from_fn(|k| mk(w[3 * k], w[3 * k + 1], w[3 * k + 2])))
 }
 
 /// Eight `u64`s from eight words.
@@ -176,24 +176,24 @@ fn expect_end(rest: &[String], i: &mut usize) -> Result<(), String> {
     }
 }
 
-/// The two limbs of an `E` word, either tree's.
+/// The three limbs of an `E` word, either tree's.
 trait Limbs {
-    fn limbs(&self) -> (u64, u64);
+    fn limbs(&self) -> (u64, u64, u64);
 }
 impl Limbs for XE {
-    fn limbs(&self) -> (u64, u64) {
-        (self.c0, self.c1)
+    fn limbs(&self) -> (u64, u64, u64) {
+        (self.c0, self.c1, self.c2)
     }
 }
 impl Limbs for SE {
-    fn limbs(&self) -> (u64, u64) {
-        (self.c0, self.c1)
+    fn limbs(&self) -> (u64, u64, u64) {
+        (self.c0, self.c1, self.c2)
     }
 }
 
 fn e2<T: Limbs>(x: T) -> String {
-    let (a, b) = x.limbs();
-    format!("{a} {b}")
+    let (a, b, c) = x.limbs();
+    format!("{a} {b} {c}")
 }
 fn e4<T: Limbs>(x: [T; 2]) -> String {
     e_words(x)
@@ -207,8 +207,8 @@ fn e16s<T: Limbs>(x: [T; 16]) -> String {
 fn e_words<T: Limbs>(x: impl IntoIterator<Item = T>) -> String {
     x.into_iter()
         .map(|x| {
-            let (a, b) = x.limbs();
-            format!("{a} {b}")
+            let (a, b, c) = x.limbs();
+            format!("{a} {b} {c}")
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -241,8 +241,8 @@ fn x8mul(rest: &[String]) -> [XE; 8] {
     let a = e8(rest, &mut i, XE::new).unwrap();
     let b = e8(rest, &mut i, XE::new).unwrap();
     expect_end(rest, &mut i).unwrap();
-    let va = xf::F128x8::load(&a);
-    let vb = xf::F128x8::load(&b);
+    let va = xf::F192x8::load(&a);
+    let vb = xf::F192x8::load(&b);
     (va * vb).to_array()
 }
 
@@ -251,8 +251,8 @@ fn x8sum(rest: &[String]) -> XE {
     let a = e8(rest, &mut i, XE::new).unwrap();
     let b = e8(rest, &mut i, XE::new).unwrap();
     expect_end(rest, &mut i).unwrap();
-    xf::F128x8::load(&a)
-        .mul_sum(xf::F128x8::load(&b))
+    xf::F192x8::load(&a)
+        .mul_sum(xf::F192x8::load(&b))
         .reduce()
 }
 
@@ -262,7 +262,7 @@ fn x8mix(rest: &[String]) -> [XE; 8] {
     let k = w8u(rest, &mut i).unwrap();
     expect_end(rest, &mut i).unwrap();
     let mut m = xf::Mixed8::ZERO;
-    m.add(xf::F128x8::load(&c), xf::F64x8::load(&k.map(XK)));
+    m.add(xf::F192x8::load(&c), xf::F64x8::load(&k.map(XK)));
     m.reduce().to_array()
 }
 
@@ -272,7 +272,7 @@ fn x8ie(rest: &[String]) -> [XE; 16] {
     let b = e8(rest, &mut i, XE::new).unwrap();
     expect_end(rest, &mut i).unwrap();
     let mut out = [MaybeUninit::new(XE::ZERO); 16];
-    xf::F128x8::store_interleaved(xf::F128x8::load(&a), xf::F128x8::load(&b), &mut out);
+    xf::F192x8::store_interleaved(xf::F192x8::load(&a), xf::F192x8::load(&b), &mut out);
     // SAFETY: every slot starts as zero, so a slot the kernel left unwritten reads as zero.
     out.map(|word| unsafe { word.assume_init() })
 }
@@ -282,7 +282,7 @@ fn x8de(rest: &[String]) -> [XE; 16] {
     let a = e8(rest, &mut i, XE::new).unwrap();
     let b = e8(rest, &mut i, XE::new).unwrap();
     expect_end(rest, &mut i).unwrap();
-    let (x, y) = xf::F128x8::even_odd(xf::F128x8::load(&a), xf::F128x8::load(&b));
+    let (x, y) = xf::F192x8::even_odd(xf::F192x8::load(&a), xf::F192x8::load(&b));
     let mut out = [XE::ZERO; 16];
     out[..8].copy_from_slice(&x.to_array());
     out[8..].copy_from_slice(&y.to_array());
@@ -298,7 +298,7 @@ fn p8mul(rest: &[String]) -> [XE; 8] {
     let a = e8(rest, &mut i, XE::new).unwrap();
     let b = e8(rest, &mut i, XE::new).unwrap();
     expect_end(rest, &mut i).unwrap();
-    (pf::F128x8::from_array(&a) * pf::F128x8::from_array(&b)).to_array()
+    (pf::F192x8::from_array(&a) * pf::F192x8::from_array(&b)).to_array()
 }
 
 fn p8sum(rest: &[String]) -> XE {
@@ -306,8 +306,8 @@ fn p8sum(rest: &[String]) -> XE {
     let a = e8(rest, &mut i, XE::new).unwrap();
     let b = e8(rest, &mut i, XE::new).unwrap();
     expect_end(rest, &mut i).unwrap();
-    pf::F128x8::from_array(&a)
-        .mul_unreduced(pf::F128x8::from_array(&b))
+    pf::F192x8::from_array(&a)
+        .mul_unreduced(pf::F192x8::from_array(&b))
         .reduce()
 }
 
@@ -316,8 +316,8 @@ fn p8lanes(rest: &[String]) -> [XE; 8] {
     let a = e8(rest, &mut i, XE::new).unwrap();
     let b = e8(rest, &mut i, XE::new).unwrap();
     expect_end(rest, &mut i).unwrap();
-    pf::F128x8::from_array(&a)
-        .mul_unreduced(pf::F128x8::from_array(&b))
+    pf::F192x8::from_array(&a)
+        .mul_unreduced(pf::F192x8::from_array(&b))
         .reduce_lanes()
         .to_array()
 }
@@ -327,7 +327,7 @@ fn p8eo(rest: &[String]) -> [XE; 16] {
     let a = e8(rest, &mut i, XE::new).unwrap();
     let b = e8(rest, &mut i, XE::new).unwrap();
     expect_end(rest, &mut i).unwrap();
-    let (x, y) = pf::F128x8::even_odd(pf::F128x8::from_array(&a), pf::F128x8::from_array(&b));
+    let (x, y) = pf::F192x8::even_odd(pf::F192x8::from_array(&a), pf::F192x8::from_array(&b));
     let mut out = [XE::ZERO; 16];
     out[..8].copy_from_slice(&x.to_array());
     out[8..].copy_from_slice(&y.to_array());
@@ -339,7 +339,7 @@ fn p8base(rest: &[String]) -> [XE; 8] {
     let c = e8(rest, &mut i, XE::new).unwrap();
     let k = w8u(rest, &mut i).unwrap();
     expect_end(rest, &mut i).unwrap();
-    pf::F128x8::from_array(&c)
+    pf::F192x8::from_array(&c)
         .mul_base_unreduced(pf::F64x8::from_array(&k.map(XK)))
         .reduce_lanes()
         .to_array()
@@ -376,7 +376,8 @@ fn p8fl(rest: &[String]) -> [XE; 8] {
     let v = e8(rest, &mut i, XE::new).unwrap();
     let t = e2p(rest, &mut i);
     expect_end(rest, &mut i).unwrap();
-    pf::fold_lones8_ext(&v, t)
+    let zero = [XE::ZERO; 8];
+    pf::fold_pairs8_ext(&v, &zero, t)
 }
 
 fn p8mt(rest: &[String]) -> [XE; 2] {
@@ -398,10 +399,10 @@ fn p8ml(rest: &[String]) -> XE {
     pf::msg_lone8_ext(&a, &b).reduce()
 }
 
-/// Two limbs as one experimental `E`.
+/// Three limbs as one experimental `E`.
 fn e2p(rest: &[String], i: &mut usize) -> XE {
-    let w = limbs(rest, i, 2).unwrap();
-    XE::new(w[0], w[1])
+    let w = limbs(rest, i, 3).unwrap();
+    XE::new(w[0], w[1], w[2])
 }
 
 // ---------------------------------------------------------------------------
@@ -411,8 +412,8 @@ fn e2p(rest: &[String], i: &mut usize) -> XE {
 /// Sixty-four weights from the line, the fold's smallest row.
 fn weights64(rest: &[String], i: &mut usize) -> [XE; 64] {
     core::array::from_fn(|_| {
-        let w = limbs(rest, i, 2).unwrap();
-        XE::new(w[0], w[1])
+        let w = limbs(rest, i, 3).unwrap();
+        XE::new(w[0], w[1], w[2])
     })
 }
 
@@ -436,13 +437,14 @@ fn bfold(rest: &[String]) -> String {
         }
     }
     let fold = BitFold::new(&weights);
+    let cols: [[u8; 64]; 8] = core::array::from_fn(|b| core::array::from_fn(|p| rows[p][b]));
     let mut out = [XE::ZERO; 64];
-    fold.fold_block::<8>(&rows[..n], &mut out);
+    fold.fold_columns(&cols, &mut out);
     // The rows past the input fold to zero; say so with the last word.
-    let tail = out[n..].iter().all(|x| x.c0 == 0 && x.c1 == 0) as u64;
+    let tail = out[n..].iter().all(|x| x.c0 == 0 && x.c1 == 0 && x.c2 == 0) as u64;
     let mut ws: Vec<String> = out
         .iter()
-        .flat_map(|x| [x.c0, x.c1].map(|w| w.to_string()))
+        .flat_map(|x| [x.c0, x.c1, x.c2].map(|w| w.to_string()))
         .collect();
     ws.push(tail.to_string());
     ws.join(" ")
@@ -465,9 +467,9 @@ fn bcols(rest: &[String]) -> String {
     }
     let fold = BitFold::new(&weights);
     let mut out = [XE::ZERO; 64];
-    fold.fold_columns::<8>(&cols, &mut out);
+    fold.fold_columns(&cols, &mut out);
     out.iter()
-        .flat_map(|x| [x.c0, x.c1].map(|w| w.to_string()))
+        .flat_map(|x| [x.c0, x.c1, x.c2].map(|w| w.to_string()))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -481,7 +483,7 @@ fn s8mul(rest: &[String]) -> [SE; 8] {
     let a = e8(rest, &mut i, SE::new).unwrap();
     let b = e8(rest, &mut i, SE::new).unwrap();
     expect_end(rest, &mut i).unwrap();
-    (sl::F128x8::load(&a) * sl::F128x8::load(&b)).to_array()
+    (sl::F192x8::load(&a) * sl::F192x8::load(&b)).to_array()
 }
 
 fn s8sum(rest: &[String]) -> SE {
@@ -489,8 +491,8 @@ fn s8sum(rest: &[String]) -> SE {
     let a = e8(rest, &mut i, SE::new).unwrap();
     let b = e8(rest, &mut i, SE::new).unwrap();
     expect_end(rest, &mut i).unwrap();
-    sl::F128x8::load(&a)
-        .mul_unreduced(sl::F128x8::load(&b))
+    sl::F192x8::load(&a)
+        .mul_unreduced(sl::F192x8::load(&b))
         .sum()
 }
 
@@ -499,7 +501,7 @@ fn s8base(rest: &[String]) -> [SE; 8] {
     let c = e8(rest, &mut i, SE::new).unwrap();
     let k = w8u(rest, &mut i).unwrap();
     expect_end(rest, &mut i).unwrap();
-    sl::F128x8::load(&c)
+    sl::F192x8::load(&c)
         .mul_base(sl::F64x8::load(&k.map(SK)))
         .to_array()
 }

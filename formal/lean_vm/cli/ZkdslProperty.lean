@@ -59,14 +59,18 @@ def Driver.ask (driver : Driver) (words : List String) : TestT IO String := eval
 
 /-! ## Words -/
 
-/-- The word an integer literal below `2^128` denotes: its low 64 bits in limb `0`. -/
-def word (n : Nat) : E := E.ofLimbs (K.ofBits (n % 2 ^ 64)) (K.ofBits (n / 2 ^ 64))
+/-- The word an integer literal below `2^192` denotes: its low 64 bits in limb `0`. -/
+def word (n : Nat) : E :=
+  E.ofLimbs (K.ofBits (n % 2 ^ 64)) (K.ofBits (n / 2 ^ 64 % 2 ^ 64)) (K.ofBits (n / 2 ^ 128))
 
 /-- The literal of a word. -/
-def literal (x : E) : Nat := (x.limb 0).lane.toNat + 2 ^ 64 * (x.limb 1).lane.toNat
+def literal (x : E) : Nat :=
+  (x.limb 0).lane.toNat + 2 ^ 64 * (x.limb 1).lane.toNat + 2 ^ 128 * (x.limb 2).lane.toNat
 
-/-- A word's two limbs, as the Rust harness takes a public-input word. -/
-def limbs (x : E) : List String := [toString (x.limb 0).lane.toNat, toString (x.limb 1).lane.toNat]
+/-- A word's three limbs, as the Rust harness takes a public-input word. -/
+def limbs (x : E) : List String :=
+  [toString (x.limb 0).lane.toNat, toString (x.limb 1).lane.toNat,
+    toString (x.limb 2).lane.toNat]
 
 /-- `x ^ n` by squaring. -/
 def power (x : E) (n : Nat) : E :=
@@ -75,9 +79,8 @@ def power (x : E) (n : Nat) : E :=
 /-- The two cells of the Keccak-256 digest of some cells' first `length` bytes: a cell is two
 lanes, sixteen bytes. -/
 def digestCells (cells : List E) (length : Nat) : E × E :=
-  let digest := keccak256 ((cells.flatMap E.toBytes).take length)
-  (E.ofLimbs (K.ofLane digest[0]) (K.ofLane digest[1]),
-    E.ofLimbs (K.ofLane digest[2]) (K.ofLane digest[3]))
+  let bytes := cells.flatMap fun x ↦ K.toBytes (x.limb 0) ++ K.toBytes (x.limb 1)
+  digestHalves (keccak256 (bytes.take length))
 
 /-- The address of index `i`, `g^i`, as a word. -/
 def address (i : Nat) : E := power (ofK g) i
@@ -109,7 +112,7 @@ def Body.text : Body → String
 /-- A literal: a digit, a `K` word, or any word. -/
 def genLiteral : Gen Nat :=
   Gen.choice [Gen.nat (.constant 0 9), Gen.nat (.exponential 0 (2 ^ 64 - 1)),
-    Gen.nat (.exponential 0 (2 ^ 128 - 1))]
+    Gen.nat (.exponential 0 (2 ^ 128 - 1)), Gen.nat (.exponential 0 (2 ^ 192 - 1))]
 
 def genBody : Nat → Gen Body
   | 0 => Gen.choice [pure .a, pure .b, .lit <$> genLiteral]
@@ -212,7 +215,8 @@ def genStatement (helpers : Helpers) (s : Scope) : Gen Scope := do
     pure ({ s with lines }.bind s!"    {v} = {h}[GEN ** {count}]" value true)
   | 9 => do
     -- A branch on two words whose sum is in `K`; each side writes the cell the join reads.
-    if (x + y).limb 1 ≠ 0 then pure (s.bind s!"    {v} = {a} + {b}" (x + y) false)
+    if (x + y).limb 1 ≠ 0 ∨ (x + y).limb 2 ≠ 0 then
+      pure (s.bind s!"    {v} = {a} + {b}" (x + y) false)
     else
       let (c, z) ← genOperand s
       let (d, w) ← genOperand s
@@ -284,9 +288,10 @@ def genStatement (helpers : Helpers) (s : Scope) : Gen Scope := do
     pure ({ s with lines }.bind s!"    {v} = {run}[2]" (x * y + x) true)
   | 17 =>
     -- Two `K` words packed into one, their membership asserted.
-    if x.limb 1 ≠ 0 ∨ y.limb 1 ≠ 0 then pure (s.bind s!"    {v} = {a} * {b}" (x * y) false)
+    if x.limb 1 ≠ 0 ∨ x.limb 2 ≠ 0 ∨ y.limb 1 ≠ 0 ∨ y.limb 2 ≠ 0 then
+      pure (s.bind s!"    {v} = {a} * {b}" (x * y) false)
     else pure (s.bind s!"    {v} = pack64x2(same({a}), same({b}))"
-      (E.ofLimbs (x.limb 0) (y.limb 0)) true)
+      (E.ofLimbs (x.limb 0) (y.limb 0) 0) true)
   | 18 => do
     -- A function of two results.
     let s := s.bind s!"    {v}, v{s.fresh + 1} = two({a}, {b})" (x + y) true
@@ -295,7 +300,7 @@ def genStatement (helpers : Helpers) (s : Scope) : Gen Scope := do
     -- A chain of three branches.
     let (c, z) ← genOperand s
     let (d, w) ← genOperand s
-    if (x + y).limb 1 ≠ 0 ∨ (z + w).limb 1 ≠ 0 then
+    if (x + y).limb 1 ≠ 0 ∨ (x + y).limb 2 ≠ 0 ∨ (z + w).limb 1 ≠ 0 ∨ (z + w).limb 2 ≠ 0 then
       pure (s.bind s!"    {v} = {a} * {b}" (x * y) false)
     else
       let taken := if x == y then x else if z != w then z else w
@@ -548,7 +553,7 @@ with the same bytes. -/
 def compiles (rust : Driver) (dir : System.FilePath) : Property IO := propertyM do
   let program ← forAllWith (fun p ↦
     s!"{p.source}\n# publishes {literal p.published.1}, {literal p.published.2}") genProgram
-  let wrong ← forAll (Gen.nat (.exponential 1 (2 ^ 128 - 1)))
+  let wrong ← forAll (Gen.nat (.exponential 1 (2 ^ 192 - 1)))
   let second ← forAll Gen.bool
   pure do
     let path := (dir / "program.py").toString

@@ -53,10 +53,10 @@ def mix (seed blob k : UInt64) : UInt64 :=
   ((w <<< 23) ||| (w >>> 41)) ^^^ k
 
 /-- Symbol `s` of blob `blob`: two words below `limit`, zero from it on. -/
-def symbol (seed : UInt64) (limit blob s : Nat) : E :=
+def symbol (seed : UInt64) (limit blob s : Nat) : Symbol :=
   if s < limit then
-    E.ofLimbs (K.ofLane (mix seed (UInt64.ofNat blob) (UInt64.ofNat (2 * s))))
-      (K.ofLane (mix seed (UInt64.ofNat blob) (UInt64.ofNat (2 * s + 1))))
+    ⟨K.ofLane (mix seed (UInt64.ofNat blob) (UInt64.ofNat (2 * s))),
+      K.ofLane (mix seed (UInt64.ofNat blob) (UInt64.ofNat (2 * s + 1)))⟩
   else 0
 
 /-- The little-endian lane at an offset. -/
@@ -64,9 +64,9 @@ def laneAt (bytes : ByteArray) (offset : Nat) : UInt64 :=
   (List.range 8).foldr (fun k acc ↦ acc * 256 + (bytes.get! (offset + k)).toUInt64) 0
 
 /-- The symbols of bytes, sixteen a symbol: limb `0`, then limb `1`. -/
-def symbolsOf (bytes : ByteArray) : Array E :=
+def symbolsOf (bytes : ByteArray) : Array Symbol :=
   Array.ofFn (n := bytes.size / 16) fun i ↦
-    E.ofLimbs (K.ofLane (laneAt bytes (16 * i.val))) (K.ofLane (laneAt bytes (16 * i.val + 8)))
+    ⟨K.ofLane (laneAt bytes (16 * i.val)), K.ofLane (laneAt bytes (16 * i.val + 8))⟩
 
 def hexDigit (c : Char) : Nat :=
   if c.isDigit then c.toNat - '0'.toNat else c.toNat - 'a'.toNat + 10
@@ -100,12 +100,12 @@ def subspaceTables : Array (Array K) := Id.run do
   pure tables
 
 /-- Whether a row is orthogonal to the dual codeword of `z`. -/
-def member (tables : Array (Array K)) (z : E) (row : Array E) : Bool :=
+def member (tables : Array (Array K)) (z : E) (row : Array Symbol) : Bool :=
   let powers := (List.range 13).foldl (fun zs _ ↦ zs.push (zs.back! * zs.back!)) #[z]
   let sum := (List.range (2 ^ 14)).foldl (fun acc b ↦
     let weight := (List.range 13).foldl
       (fun weight j ↦ weight * ((1 : E) + powers[j]! * ofK ((tables[j]!)[b]!))) (1 : E)
-    acc + weight * row[b]!) (0 : E)
+    acc + weight * (row[b]!).toE) (0 : E)
   sum == 0
 
 /-! ## Generators -/
@@ -114,14 +114,18 @@ def genLane : Gen UInt64 :=
   Gen.choice [Gen.integral (.exponential 0 (UInt64.ofNat (2 ^ 64 - 1))),
     Gen.integral (.constant 0 (UInt64.ofNat (2 ^ 64 - 1)))]
 
-def genE : Gen E := Gen.zipWith (fun a b ↦ E.ofLimbs (K.ofLane a) (K.ofLane b)) genLane genLane
+def genE : Gen E := do
+  let a ← genLane
+  let b ← genLane
+  let c ← genLane
+  pure (E.ofLimbs (K.ofLane a) (K.ofLane b) (K.ofLane c))
 
 /-- How much of a blob is not zero: none of it, a few symbols, or all. -/
 def genLimit : Gen Nat :=
   Gen.choice [Gen.nat (.constant 0 3), Gen.nat (.linear 0 8192), pure 8192]
 
 /-- The rows of the kept matrix, read from the files the Rust writes. -/
-def rows (rust : Driver) (dir : System.FilePath) (count : Nat) : TestT IO (Array (Array E)) := do
+def rows (rust : Driver) (dir : System.FilePath) (count : Nat) : TestT IO (Array (Array Symbol)) := do
   let mut out := #[]
   for i in [0:count] do
     let file := (dir / s!"row{i}.bin").toString
@@ -137,7 +141,7 @@ def codewords (rust : Driver) (tables : Array (Array K)) (dir : System.FilePath)
   let seed ← forAll genLane
   let limit ← forAll genLimit
   let count ← forAll (Gen.nat (.constant 1 3))
-  let z ← forAllWith (fun z ↦ s!"{z.c0.lane} {z.c1.lane}") genE
+  let z ← forAllWith (fun z ↦ s!"{z.c0.lane} {z.c1.lane} {z.c2.lane}") genE
   pure do
     let root ← rust.ask ["build", toString seed.toNat, toString limit, toString count]
     ensure (root.length == 64) s!"no commitment: {root}"

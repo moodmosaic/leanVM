@@ -460,16 +460,16 @@ def aggregation (mode : Mode) (rust : Driver) : Property IO :=
 /-! ## Altered signatures, given to the aggregation -/
 
 /-- A leanSPHINCS signature's regions, each a start and a length: the randomizer, the FORS
-openings, and each layer's counter, chain values and path, the layers' trees of heights 8, 8 and
-10 from the bottom. -/
+openings, and each layer's counter, chain values and path, the layers' trees of heights 5, 5 and
+20 from the bottom. -/
 def sphincsRegions : List (Nat × Nat) :=
-  [(0, 16), (16, 24 * 176)] ++ (List.range 3).flatMap fun layer ↦
-    let start := 16 + 24 * 176 + 1156 * layer
-    [(start, 4), (start + 4, 1024), (start + 1028, if layer = 2 then 160 else 128)]
+  [(0, 20), (20, 3740), (3760, 4), (3764, 800), (4564, 100),
+    (4664, 4), (4668, 800), (5468, 100),
+    (5568, 4), (5572, 800), (6372, 400)]
 
 /-- A leanXMSS signature's regions: the leaf index, the randomizer, the chain values and the
 path. -/
-def xmssRegions : List (Nat × Nat) := [(0, 4), (4, 16), (20, 1024), (1044, 512)]
+def xmssRegions : List (Nat × Nat) := [(0, 4), (4, 20), (24, 1600), (1624, 640)]
 
 /-- A signature, its message and its key, one byte of one of them changed, are aggregated exactly
 when the crate's own `verify` accepts them. The aggregation checks little before proving
@@ -482,7 +482,7 @@ def alteredSignatures (rust : Driver) : Property IO := propertyM do
   let message ← forAll (Gen.nat (.constant 0 3))
   let what ← forAll (Gen.frequency [(6, pure "sig"), (1, pure "msg"), (1, pure "key")])
   let (start, length) ← forAll (if what == "sig"
-    then Gen.element (if xmss then xmssRegions else sphincsRegions) else pure (0, 32))
+    then Gen.element (if xmss then xmssRegions else sphincsRegions) else pure (0, 40))
   let offset ← forAll (Gen.nat (.constant 0 (length - 1)))
   let byte ← forAll (Gen.nat (.constant 0 255))
   pure do
