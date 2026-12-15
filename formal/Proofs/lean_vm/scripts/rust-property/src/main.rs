@@ -6,8 +6,9 @@
 //! the verifier's field, `s` the stable prover's, `x` the experimental prover's.
 //!
 //!     kmul IMPL a b            ksq IMPL a           kinv IMPL a          kpow IMPL a e
-//!     emul IMPL a0 a1 b0 b1    esq IMPL a0 a1       einv IMPL a0 a1      emulk IMPL a0 a1 k
-//!     epow a0 a1 e             (the verifier's)
+//!     emul IMPL a0 a1 a2 b0 b1 b2    esq IMPL a0 a1 a2
+//!     einv IMPL a0 a1 a2             emulk IMPL a0 a1 a2 k
+//!     epow a0 a1 a2 e                (the verifier's)
 //!     emul2 a.. b..  emul4 a.. b..   (the experimental tree's, 2 or 4 products at once)
 //!     keccakf w0..w24          one state, `keccak256::keccak_f`
 //!     keccakfmany w..          any number of states, `keccak256::keccak_f_many`
@@ -88,10 +89,10 @@ fn k(imp: &str, op: &str, a: u64, b: u64) -> Result<u64, String> {
     })
 }
 
-fn e(imp: &str, op: &str, a: [u64; 2], b: [u64; 2]) -> Result<[u64; 2], String> {
+fn e(imp: &str, op: &str, a: [u64; 3], b: [u64; 3]) -> Result<[u64; 3], String> {
     Ok(match imp {
         "v" => {
-            let (x, y) = (E::new(a[0], a[1]), E::new(b[0], b[1]));
+            let (x, y) = (E::new(a[0], a[1], a[2]), E::new(b[0], b[1], b[2]));
             let r = match op {
                 "mul" => x * y,
                 "sq" => x.square(),
@@ -100,10 +101,10 @@ fn e(imp: &str, op: &str, a: [u64; 2], b: [u64; 2]) -> Result<[u64; 2], String> 
                 "pow" => x.pow(b[0]),
                 _ => return Err(format!("no {op} in {imp}")),
             };
-            [r.c0, r.c1]
+            [r.c0, r.c1, r.c2]
         }
         "s" => {
-            let (x, y) = (sf::F128::new(a[0], a[1]), sf::F128::new(b[0], b[1]));
+            let (x, y) = (sf::F192::new(a[0], a[1], a[2]), sf::F192::new(b[0], b[1], b[2]));
             match op {
                 "mul" => x * y,
                 "sq" => x.square(),
@@ -114,7 +115,7 @@ fn e(imp: &str, op: &str, a: [u64; 2], b: [u64; 2]) -> Result<[u64; 2], String> 
             .to_limbs()
         }
         "x" => {
-            let (x, y) = (xf::F128::new(a[0], a[1]), xf::F128::new(b[0], b[1]));
+            let (x, y) = (xf::F192::new(a[0], a[1], a[2]), xf::F192::new(b[0], b[1], b[2]));
             match op {
                 "mul" => x * y,
                 "sq" => x.square(),
@@ -137,10 +138,10 @@ fn table_word(seed: u64, i: u64) -> u64 {
 macro_rules! tree {
     ($name:ident, $krate:ident) => {
         fn $name(line: &[&str]) -> Result<String, String> {
-            use $krate::field::{self, F64, F128};
+            use $krate::field::{self, F64, F192};
             use $krate::multilinear as ml;
-            let es = |ws: &[u64]| -> Vec<F128> { ws.chunks(2).map(|c| F128::new(c[0], c[1])).collect() };
-            let out = |zs: &[F128]| join(zs.iter().flat_map(|z| z.to_limbs()));
+            let es = |ws: &[u64]| -> Vec<F192> { ws.chunks(3).map(|c| F192::new(c[0], c[1], c[2])).collect() };
+            let out = |zs: &[F192]| join(zs.iter().flat_map(|z| z.to_limbs()));
             Ok(match line {
                 ["eqeval", n, rest @ ..] => {
                     let (n, ws) = (word(n)? as usize, es(&words(rest)?));
@@ -151,8 +152,8 @@ macro_rules! tree {
                     let r = es(&words(rest)?);
                     if ml::eq_table(&r) == ml::eq_table_serial(&r) { "same".into() } else { "differs".into() }
                 }
-                ["polyeval", p0, p1, rest @ ..] => {
-                    out(&[ml::poly_eval(&es(&words(rest)?), F128::new(word(p0)?, word(p1)?))])
+                ["polyeval", p0, p1, p2, rest @ ..] => {
+                    out(&[ml::poly_eval(&es(&words(rest)?), F192::new(word(p0)?, word(p1)?, word(p2)?))])
                 }
                 ["mle", seed, len, rest @ ..] => {
                     let (seed, len, point) = (word(seed)?, word(len)?, es(&words(rest)?));
@@ -164,11 +165,13 @@ macro_rules! tree {
                     };
                     out(&[value])
                 }
-                ["powers", n, x0, x1] => out(&field::powers(F128::new(word(x0)?, word(x1)?), word(n)? as usize)),
+                ["powers", n, x0, x1, x2] => {
+                    out(&field::powers(F192::new(word(x0)?, word(x1)?, word(x2)?), word(n)? as usize))
+                }
                 ["gpowers", n] => join(field::g_powers(word(n)? as usize).iter().map(|a| a.0)),
                 ["gpow", i] => field::g_pow(word(i)? as usize).0.to_string(),
-                ["mulg", a] => field::mul_by_g(F64(word(a)?)).0.to_string(),
-                ["divg", a] => field::div_by_g(F64(word(a)?)).0.to_string(),
+                ["mulg", a] => F64(word(a)?).mul_by_g().0.to_string(),
+                ["divg", a] => F64(word(a)?).div_by_g().0.to_string(),
                 _ => return Err(format!("unknown command: {}", line.join(" "))),
             })
         }
@@ -178,8 +181,8 @@ macro_rules! tree {
 tree!(stable_tree, stable_primitives);
 tree!(experimental_tree, experimental_primitives);
 
-fn xs(ws: &[u64]) -> Vec<xf::F128> {
-    ws.chunks(2).map(|c| xf::F128::new(c[0], c[1])).collect()
+fn xs(ws: &[u64]) -> Vec<xf::F192> {
+    ws.chunks(3).map(|c| xf::F192::new(c[0], c[1], c[2])).collect()
 }
 
 const TREE_OPS: [&str; 10] = [
@@ -192,32 +195,54 @@ fn run(session: &mut Session, line: &[&str]) -> Result<String, String> {
         ["ksq", imp, a] => k(imp, "sq", word(a)?, 0)?.to_string(),
         ["kinv", imp, a] => k(imp, "inv", word(a)?, 0)?.to_string(),
         ["kpow", imp, a, n] => k(imp, "pow", word(a)?, word(n)?)?.to_string(),
-        ["emul", imp, a0, a1, b0, b1] => join(e(imp, "mul", [word(a0)?, word(a1)?], [word(b0)?, word(b1)?])?),
-        ["esq", imp, a0, a1] => join(e(imp, "sq", [word(a0)?, word(a1)?], [0, 0])?),
-        ["einv", imp, a0, a1] => join(e(imp, "inv", [word(a0)?, word(a1)?], [0, 0])?),
-        ["emulk", imp, a0, a1, b] => join(e(imp, "mulk", [word(a0)?, word(a1)?], [word(b)?, 0])?),
-        ["epow", a0, a1, n] => join(e("v", "pow", [word(a0)?, word(a1)?], [word(n)?, 0])?),
-        ["emul2", rest @ ..] if rest.len() == 8 => {
+        ["emul", imp, a0, a1, a2, b0, b1, b2] => join(e(
+            imp,
+            "mul",
+            [word(a0)?, word(a1)?, word(a2)?],
+            [word(b0)?, word(b1)?, word(b2)?],
+        )?),
+        ["esq", imp, a0, a1, a2] => join(e(imp, "sq", [word(a0)?, word(a1)?, word(a2)?], [0, 0, 0])?),
+        ["einv", imp, a0, a1, a2] => join(e(imp, "inv", [word(a0)?, word(a1)?, word(a2)?], [0, 0, 0])?),
+        ["emulk", imp, a0, a1, a2, b] => join(e(
+            imp,
+            "mulk",
+            [word(a0)?, word(a1)?, word(a2)?],
+            [word(b)?, 0, 0],
+        )?),
+        ["epow", a0, a1, a2, n] => join(e(
+            "v",
+            "pow",
+            [word(a0)?, word(a1)?, word(a2)?],
+            [word(n)?, 0, 0],
+        )?),
+        ["emul2", rest @ ..] if rest.len() == 12 => {
             let ws = words(rest)?;
-            let (a, b) = (xs(&ws[..4]), xs(&ws[4..]));
+            let (a, b) = (xs(&ws[..6]), xs(&ws[6..]));
             join(xf::mul2([a[0], a[1]], [b[0], b[1]]).iter().flat_map(|x| x.to_limbs()))
         }
-        ["emul4", rest @ ..] if rest.len() == 16 => {
+        ["emul4", rest @ ..] if rest.len() == 24 => {
             let ws = words(rest)?;
-            let (a, b) = (xs(&ws[..8]), xs(&ws[8..]));
+            let (a, b) = (xs(&ws[..12]), xs(&ws[12..]));
             join(xf::mul4([a[0], a[1], a[2], a[3]], [b[0], b[1], b[2], b[3]]).iter().flat_map(|x| x.to_limbs()))
         }
         [op, "s", rest @ ..] if TREE_OPS.contains(op) => stable_tree(&[&[*op], rest].concat())?,
         [op, "x", rest @ ..] if TREE_OPS.contains(op) => experimental_tree(&[&[*op], rest].concat())?,
-        ["fold", width, t0, t1, rest @ ..] => {
+        ["fold", width, t0, t1, t2, rest @ ..] => {
             let ws = words(rest)?;
-            let table: Vec<sf::F128> = ws.chunks(2).map(|c| sf::F128::new(c[0], c[1])).collect();
-            let folded = stable_primitives::multilinear::fold(&table, word(width)? as usize, sf::F128::new(word(t0)?, word(t1)?));
+            let table: Vec<sf::F192> =
+                ws.chunks(3).map(|c| sf::F192::new(c[0], c[1], c[2])).collect();
+            let folded = stable_primitives::multilinear::fold(
+                &table,
+                word(width)? as usize,
+                sf::F192::new(word(t0)?, word(t1)?, word(t2)?),
+            );
             join(folded.iter().flat_map(|z| z.to_limbs()))
         }
-        ["dot", rest @ ..] if rest.len() % 4 == 0 => {
+        ["dot", rest @ ..] if rest.len() % 6 == 0 => {
             let ws = words(rest)?;
-            let es = |ws: &[u64]| -> Vec<sf::F128> { ws.chunks(2).map(|c| sf::F128::new(c[0], c[1])).collect() };
+            let es = |ws: &[u64]| -> Vec<sf::F192> {
+                ws.chunks(3).map(|c| sf::F192::new(c[0], c[1], c[2])).collect()
+            };
             let (a, b) = (es(&ws[..ws.len() / 2]), es(&ws[ws.len() / 2..]));
             join(sf::dot(&a, &b).to_limbs())
         }
@@ -255,13 +280,17 @@ fn run(session: &mut Session, line: &[&str]) -> Result<String, String> {
                 Some(FiatShamirState::new(ws[..4].try_into().unwrap(), ws[4..].try_into().unwrap()));
             "ok".into()
         }
-        ["sobserve", c0, c1] => {
-            session.sponge.as_mut().ok_or("no sponge")?.observe(E::new(word(c0)?, word(c1)?));
+        ["sobserve", c0, c1, c2] => {
+            session.sponge.as_mut().ok_or("no sponge")?.observe(E::new(
+                word(c0)?,
+                word(c1)?,
+                word(c2)?,
+            ));
             "ok".into()
         }
         ["ssample"] => {
             let x = session.sponge.as_mut().ok_or("no sponge")?.sample();
-            join([x.c0, x.c1])
+            join([x.c0, x.c1, x.c2])
         }
         ["sgrind", bits] => match session.sponge.as_mut().ok_or("no sponge")?.grind::<Sequential>(word(bits)? as u32) {
             Some(nonce) => nonce.to_string(),

@@ -2,7 +2,7 @@
 //! its words separated by tabs, and one result line for each, so that `lake exe scheme-property`
 //! (cli/SchemeProperty.lean) can compare them with the statement's schemes.
 //!
-//! Bytes are lowercase hexadecimal. A key seed and a message are 32 bytes.
+//! Bytes are lowercase hexadecimal. A key seed is 32 bytes and a message 40 bytes.
 //!
 //!     skeygen SEED             leanSPHINCS: the public key
 //!     ssign SEED MESSAGE       the signature

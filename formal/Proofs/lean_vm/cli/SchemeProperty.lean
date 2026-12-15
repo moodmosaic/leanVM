@@ -90,8 +90,11 @@ def xmssVerdict (key message signature : List ℕ) : Bool :=
 
 def genByte : Gen ℕ := Gen.nat (.constant 0 255)
 
-/-- A seed or a message: 32 bytes. -/
+/-- A seed: 32 bytes. -/
 def gen32 : Gen (List ℕ) := Gen.list (.singleton 32) genByte
+
+/-- A message: 40 bytes. -/
+def genMessage : Gen (List ℕ) := Gen.list (.singleton 40) genByte
 
 /-- Where a signature, a key or a message is altered, and to what. -/
 inductive Target where
@@ -114,7 +117,7 @@ def genAlteration (regions : List (ℕ × ℕ)) : Gen Alteration := do
     | .signature => do
       let (start, length) ← Gen.element regions
       (start + ·) <$> Gen.nat (.constant 0 (length - 1))
-    | _ => Gen.nat (.constant 0 31)
+    | _ => Gen.nat (.constant 0 39)
   pure ⟨target, position, ← genByte⟩
 
 /-- The bytes altered. -/
@@ -123,22 +126,22 @@ def alter (alterations : List Alteration) (target : Target) (bytes : List ℕ) :
     bytes
 
 /-- A leanSPHINCS signature's regions: the randomizer, the FORS openings, and each layer's counter,
-chain values and path, the layers' trees of heights 8, 8 and 10 from the bottom. -/
+chain values and path, the layers' trees of heights 5, 5 and 20 from the bottom. -/
 def sphincsRegions : List (ℕ × ℕ) :=
-  [(0, 16), (16, 24 * 176)] ++ (List.range 3).flatMap fun layer ↦
-    let start := 16 + 24 * 176 + 1156 * layer
-    [(start, 4), (start + 4, 1024), (start + 1028, if layer = 2 then 160 else 128)]
+  [(0, 20), (20, 3740), (3760, 4), (3764, 800), (4564, 100),
+    (4664, 4), (4668, 800), (5468, 100),
+    (5568, 4), (5572, 800), (6372, 400)]
 
 /-- A leanXMSS signature's regions: the leaf index, the randomizer, the chain values and the
 path. -/
-def xmssRegions : List (ℕ × ℕ) := [(0, 4), (4, 16), (20, 1024), (1044, 512)]
+def xmssRegions : List (ℕ × ℕ) := [(0, 4), (4, 20), (24, 1600), (1624, 640)]
 
 /-! ## leanSPHINCS -/
 
 /-- A signature the Rust makes verifies, by the Rust and by the statement. -/
 def sphincsSigns (rust : Driver) : Property IO := propertyM do
   let seed ← forAllWith hex gen32
-  let message ← forAllWith hex gen32
+  let message ← forAllWith hex genMessage
   pure do
     let key ← rust.ask ["skeygen", hex seed]
     let signature ← rust.ask ["ssign", hex seed, hex message]
@@ -149,7 +152,7 @@ def sphincsSigns (rust : Driver) : Property IO := propertyM do
 /-- On an altered key, message or signature the Rust's verdict is the statement's. -/
 def sphincsVerdicts (rust : Driver) : Property IO := propertyM do
   let seed ← forAllWith hex gen32
-  let message ← forAllWith hex gen32
+  let message ← forAllWith hex genMessage
   let alterations ← forAll (Gen.list (.linear 1 3) (genAlteration sphincsRegions))
   pure do
     let key := alter alterations .key (unhex (← rust.ask ["skeygen", hex seed]))
@@ -179,7 +182,7 @@ def genLeaf (leaves : Leaves) : Gen ℕ := Gen.nat (.constant leaves.first leave
 /-- A signature the Rust makes verifies, by the Rust and by the statement, and is the same when it
 is asked again. -/
 def xmssSigns (rust : Driver) (key : String) (leaves : Leaves) : Property IO := propertyM do
-  let message ← forAllWith hex gen32
+  let message ← forAllWith hex genMessage
   let leaf ← forAll (genLeaf leaves)
   pure do
     let signature ← rust.ask ["xsign", hex message, toString leaf]
@@ -190,7 +193,7 @@ def xmssSigns (rust : Driver) (key : String) (leaves : Leaves) : Property IO := 
 
 /-- On an altered key, message or signature the Rust's verdict is the statement's. -/
 def xmssVerdicts (rust : Driver) (key : String) (leaves : Leaves) : Property IO := propertyM do
-  let message ← forAllWith hex gen32
+  let message ← forAllWith hex genMessage
   let leaf ← forAll (genLeaf leaves)
   let alterations ← forAll (Gen.list (.linear 1 3) (genAlteration xmssRegions))
   pure do

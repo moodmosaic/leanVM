@@ -22,8 +22,8 @@ open Hedgehog LeanVM.Parameters LeanVM.Protocol LeanVM.Protocol.Compile LeanVM.P
 printed. -/
 instance : Repr K := ⟨fun a precedence ↦ reprPrec a.lane precedence⟩
 
-/-- An `E` scalar prints as its two limbs' lanes. -/
-instance : Repr E := ⟨fun x precedence ↦ reprPrec (x.c0.lane, x.c1.lane) precedence⟩
+/-- An `E` scalar prints as its three limbs' lanes. -/
+instance : Repr E := ⟨fun x precedence ↦ reprPrec (x.c0.lane, x.c1.lane, x.c2.lane) precedence⟩
 
 /-- A 64-bit word: small ones often, any one otherwise; it shrinks to `0`. -/
 def genLane : Gen UInt64 :=
@@ -33,8 +33,12 @@ def genLane : Gen UInt64 :=
 /-- A `K` word. -/
 def genK : Gen K := K.ofLane <$> genLane
 
-/-- An `E` scalar, of two limbs. -/
-def genE : Gen E := Gen.zipWith E.ofLimbs genK genK
+/-- An `E` scalar, of three limbs. -/
+def genE : Gen E := do
+  let a ← genK
+  let b ← genK
+  let c ← genK
+  pure (E.ofLimbs a b c)
 
 /-- A digest, of four lanes. -/
 def genDigest : Gen Digest256 :=
