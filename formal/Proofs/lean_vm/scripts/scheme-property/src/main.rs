@@ -12,6 +12,17 @@
 //!     xsign MESSAGE LEAF       the signature at a leaf, with the kept key
 //!     xverify KEY MESSAGE SIG  `true` or `false`
 //!
+//! Keys held by number, for sequences of builds, loads and signatures:
+//!
+//!     xreset                   forget them: `ok`
+//!     xbuild SEED B            the key pruned at B: its number and its public key, or `none`
+//!     xcache N                 key N's cache (`cache_to_bytes`)
+//!     xload SEED KEY CACHE     the key of a seed, a public key and a cache (`from_cache_bytes`):
+//!                              its number, or `none`
+//!     xleaves N                key N's first and last leaf index
+//!     xpublic N                its public key
+//!     xsignat N MESSAGE LEAF   its signature at a leaf
+//!
 //! A key or a signature of another length than its own is `length`. A panic is printed as
 //! `panic <message>`.
 
@@ -35,7 +46,15 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn run(key: &mut Option<lean_xmss::LeanXmssExpandedSecretKey>, line: &[&str]) -> Result<String, String> {
+type Key = lean_xmss::LeanXmssExpandedSecretKey;
+
+/// The key of a number.
+fn held<'a>(keys: &'a [Key], n: &str) -> Result<&'a Key, String> {
+    let n: usize = n.parse().map_err(|_| "not a key's number")?;
+    keys.get(n).ok_or_else(|| "no such key".into())
+}
+
+fn run(key: &mut Option<Key>, keys: &mut Vec<Key>, line: &[&str]) -> Result<String, String> {
     Ok(match line {
         ["skeygen", seed] => hex(&lean_sphincs::key_gen(&fixed(seed)?).to_bytes()),
         ["ssign", seed, message] => hex(&lean_sphincs::sign(&fixed(seed)?, &fixed(message)?).to_bytes()),
@@ -60,6 +79,41 @@ fn run(key: &mut Option<lean_xmss::LeanXmssExpandedSecretKey>, line: &[&str]) ->
             let signature = lean_xmss::LeanXmssSignature::from_bytes(&fixed(signature)?);
             lean_xmss::verify(&public, &fixed(message)?, &signature).to_string()
         }
+        ["xreset"] => {
+            keys.clear();
+            "ok".into()
+        }
+        ["xbuild", seed, b] => {
+            let b = b.parse().map_err(|_| "not a height")?;
+            match Key::pruned(&fixed(seed)?, b) {
+                None => "none".into(),
+                Some(secret) => {
+                    let public = hex(&secret.public_key().to_bytes());
+                    keys.push(secret);
+                    format!("{} {public}", keys.len() - 1)
+                }
+            }
+        }
+        ["xcache", n] => hex(&held(keys, n)?.cache_to_bytes()),
+        ["xload", seed, public, cache] => {
+            let public = lean_xmss::LeanXmssPublicKey::from_bytes(&fixed(public)?);
+            match Key::from_cache_bytes(&fixed(seed)?, &public, &bytes(cache)?) {
+                None => "none".into(),
+                Some(secret) => {
+                    keys.push(secret);
+                    (keys.len() - 1).to_string()
+                }
+            }
+        }
+        ["xleaves", n] => {
+            let leaves = held(keys, n)?.leaf_indices();
+            format!("{} {}", leaves.start(), leaves.end())
+        }
+        ["xpublic", n] => hex(&held(keys, n)?.public_key().to_bytes()),
+        ["xsignat", n, message, leaf] => {
+            let leaf = leaf.parse().map_err(|_| "not a leaf")?;
+            hex(&lean_xmss::sign(held(keys, n)?, &fixed(message)?, leaf).to_bytes())
+        }
         _ => return Err(format!("unknown command: {}", line.join(" "))),
     })
 }
@@ -67,7 +121,7 @@ fn run(key: &mut Option<lean_xmss::LeanXmssExpandedSecretKey>, line: &[&str]) ->
 fn main() {
     // Panics are reported on the result line, not on standard error.
     std::panic::set_hook(Box::new(|_| {}));
-    let mut key = None;
+    let (mut key, mut keys) = (None, Vec::new());
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     for line in std::io::stdin().lock().lines() {
@@ -76,7 +130,7 @@ fn main() {
             continue;
         }
         let words: Vec<&str> = line.split('\t').collect();
-        let result = match catch_unwind(AssertUnwindSafe(|| run(&mut key, &words))) {
+        let result = match catch_unwind(AssertUnwindSafe(|| run(&mut key, &mut keys, &words))) {
             Ok(Ok(result)) => result,
             Ok(Err(error)) => error,
             Err(payload) => format!(
