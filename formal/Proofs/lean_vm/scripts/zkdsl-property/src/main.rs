@@ -8,13 +8,17 @@
 //!                                           `public_input.bin` and `proof.bin` in DIR, as the
 //!                                           verifiers' drivers (`leanvm-verify`,
 //!                                           `leanvm-rust-verify`) read them
+//!     front SOURCE                          parse and compile: the verdict, and after a tab the
+//!                                           syntax tree as `Debug` prints it, on one line
 //!
 //! `SOURCE` is a file; the six words after it the two public-input words' limbs, decimal. Each
 //! `W` group is the prover's witness stream, for a `hint_witness` call: `NAME COUNT C0 C1 C2 ...`,
 //! three limbs a value, the groups in the order the entries are popped, a name's groups its
 //! successive entries. The result is `ok` (after `prove`, followed by the hexadecimal Keccak-256
 //! of the proof's bytes), or the stage that refused and why: `parse-error`, `compile-panic`,
-//! `execute-error`, `prove-error`, `verify-error`, `panic`.
+//! `execute-error`, `unconstrained-reads` (the run read a cell nothing wrote, which the prover
+//! refuses), `prove-error`, `verify-error`, `panic`. `front` answers `parse-error`, or `ok` or
+//! `compile-panic` and why, then the tree.
 
 use std::io::{BufRead, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -56,7 +60,8 @@ fn prover(
         .collect();
     if !prove {
         return match cpu::execute(program, &witness, public) {
-            Ok(_) => "ok".into(),
+            Ok(run) if run.unconstrained_reads.is_empty() => "ok".into(),
+            Ok(run) => format!("unconstrained-reads {:?}", run.unconstrained_reads),
             Err(error) => format!("execute-error {error:?}").replace('\n', " "),
         };
     }
@@ -80,7 +85,25 @@ fn prover(
     }
 }
 
+/// The compiler's verdict on a source that parses, and its syntax tree.
+fn front(source: &str) -> Result<String, String> {
+    let text = std::fs::read_to_string(source).map_err(|e| format!("{source}: {e}"))?;
+    let ast = match catch_unwind(AssertUnwindSafe(|| zkdsl_compiler::parse(&text))) {
+        Ok(Ok(ast)) => ast,
+        Ok(Err(error)) => return Ok(format!("parse-error {error}").replace(['\n', '\t'], " ")),
+        Err(payload) => return Ok(format!("parse-panic {}", message(payload)).replace('\t', " ")),
+    };
+    let verdict = match catch_unwind(AssertUnwindSafe(|| zkdsl_compiler::compile(&ast))) {
+        Ok(_) => "ok".into(),
+        Err(payload) => format!("compile-panic {}", message(payload)).replace('\t', " "),
+    };
+    Ok(format!("{verdict}\t{ast:?}"))
+}
+
 fn run(line: &[&str]) -> Result<String, String> {
+    if let ["front", source] = line {
+        return front(source);
+    }
     let (op, source, p0, p1, p2, p3, p4, p5, export, rest) = match line {
         [op, source, p0, p1, p2, p3, p4, p5, dir, rest @ ..] if *op == "export" =>
             (op, source, p0, p1, p2, p3, p4, p5, Some(*dir), rest),
