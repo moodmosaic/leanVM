@@ -1,6 +1,6 @@
 # Findings of the property tests
 
-What the generated-input tests ([lean-hedgehog](https://github.com/hedgehogqa/lean-hedgehog)) found in the Rust, with how to see each again. In short: no bug. The Rust agreed with the Lean definitions on every input but one, a panic no proof reaches (1 below, since fixed on `main`), and the recursion guest refused every changed hint but the words it never reads (2 below). The scan of 2026-12-15 added coverage labels, shape sweeps and a three-word guest check, and found no new disagreement and no production bug. Neither did the runs on `9c35d83920` of 2026-12-23, after the suite was ported to it.
+What the generated-input tests ([lean-hedgehog](https://github.com/hedgehogqa/lean-hedgehog)) found in the Rust, with how to see each again. In short: no bug. The Rust agreed with the Lean definitions on every input but one, a panic no proof reaches (1 below, since fixed on `main`), and the recursion guest refused every changed hint but the words it never reads (2 below). The scan of 2026-12-15 added coverage labels, shape sweeps and a three-word guest check, and found no new disagreement and no production bug. Neither did the runs on `9c35d83920` of 2026-12-23, after the suite was ported to it. The checks added there found one disagreement, between the front end in Lean and the compiler, on a program the compiler refuses and no proof reaches (5 below).
 
 The tests are the Lean files of this directory (Lean alone, run by `lake exe lean-property`) and seven drivers that run the Rust beside the Lean definitions, each with a Rust harness on a line protocol. [README.md](README.md) says how they are laid out and run.
 
@@ -117,6 +117,38 @@ Neither check is a proof: a run `cpu::execute` refuses is not thereby one no tra
 - **2026-12-15**: `cargo test --release` passed for `keccak256` (12 tests), `stable_keccak_gkr` (9), `experimental_keccak_gkr` (18), `stable_pcs` (14) and `experimental_pcs` (28); the `keccak_gkr` tests cover depths 1, 2, 4, 6, 8, 12 and 24 and batches up to 8,192. These are the crates' own unit tests, against the Rust verifier, not a Lean differential.
 - **Worth doing**: a direct differential of `keccak_gkr` against the Lean Keccak at unusual depths and batches would close the gap, but it needs an exposed harness.
 
+## 5. The front end expands a `keccak` into one cell, which the compiler refuses (not reachable)
+
+- **Where**: `LeanVM/Guest/Expand.lean`, `keccakOut`: a digest's destination holds one cell or two (`len == 1 || len == 2`), and for one cell `emitKeccakMessage` writes the digest's two cells into a fresh run and copies the first into the destination. `crates/zkdsl_compiler/src/lower/builtins.rs`, `keccak_out`: a digest's destination holds two cells (`len == if state { STATE_CELLS } else { 2 }`), and any other is refused, "a keccak destination is a 2-cell run (the digest)". The language's reference says the same (`crates/zkdsl_compiler/zkDSL.md`: "they write into `out` the digest, a 2-cell run"). The two parted in `f8e8dad18e`, which took the one-cell destination out of the compiler and kept it in the front end, by that copy.
+- **What**: the front end expands a program the compiler refuses: a `keccak` or a `keccak_cells` whose destination is one cell, a `StackBuf(1)` or a one-cell slice of a `StackBuf` or of a `HeapBuf`. The front end's header says that every decision the compiler makes on the source is made there the same way, and names where it is not; this one is not named.
+- **See it**: `zkdsl-property`'s check "the front end in Lean and the compiler agree on a program" counts such a program under "refused by the compiler alone: a `keccak` destination of one cell". Before it had that label it failed after 11,366 programs, on a slice's bound moved by one, `keccak(t2[0:2], t2[2:4], t2[4:5])`. The smallest program:
+
+  ```
+  def main():
+      d = StackBuf(1)
+      keccak([1, 2], [3, 4], d)
+      return
+  ```
+
+  The compiler alone on `9c35d83920`, a program of two calls, `zkdsl_compiler::parse` and `compile`:
+
+  ```
+  panicked at crates/zkdsl_compiler/src/lower.rs:310:19:
+  line 3: a keccak destination is a 2-cell run (the digest)
+  ```
+
+  and with `StackBuf(2)` it compiles. The front end alone, `Expand.expandProgram` on the tree `guest-export` writes for that source (a `main` of `.let_ "d" (.stackBuf 1)`, `.call "keccak" [.list [.lit 1, .lit 2], .list [.lit 3, .lit 4], .var "d"]` and `.ret []`), expands it; `Interp.showFn` prints the end of the expansion as
+
+  ```
+    [%s1#6, %s1#6[1]] = keccak_f([%s1#0, %s1#1, %s1#2, %s1#3, %s1#4, ...])
+    %s0#0 = %s1#6
+    return
+  ```
+
+  With `StackBuf(2)` the `KECCAK` writes `[%s0#0, %s0#0[1]]` and there is no copy, and with `StackBuf(3)` the front end refuses too, "a keccak destination is a 2-cell run (the digest) or a 1-cell run (its first cell)". Through the driver, `keccak_cells([1, 2, 3], d)` and a `HeapBuf(1)`'s `h[0:1]` give the same two verdicts.
+- **Is it a bug in a proof?** No. A program with such a destination has no bytecode, so nothing is proved or verified about it, and the guest has none, since the compiler compiles the guest. The front end is the side that differs: the compiler and the language's reference agree. What it costs is the front end's claim to decide as the compiler does, as with the nine rules of `99ee34df69`.
+- **Worth doing**: refuse a one-cell destination in `keccakOut` with the compiler's message, and pin it in `ExpandDrift.lean`. Low priority.
+
 ## What the 2026-12-15 scan found and changed
 
 No new disagreement between the Rust and the Lean definitions and no production bug. The baseline default runs on `2c98533032` failed two drivers, both stale property code from the 192-bit rebase, and the scan repaired them with the other generator changes below:
@@ -225,7 +257,7 @@ Each check below was run against a fault seeded in the Rust and then removed. Th
   ```
 
   The blocks keep the lines of each program that matter; the driver prints the whole source.
-- **Is it a bug?** Two refusals of the compiler's the front end does not make. The check counts each by name and does not fail on it, so that any other disagreement does. The first the front end's header says: a `HeapBuf` allocated after a call, whose hint the compiler moves before the call or refuses (`lower/hoist.rs`), 0.6% of the programs. The second it does not say: a `keccak` destination of one cell, which is rare here: the first one met was the 11,366th program of a run.
+- **Is it a bug?** Two refusals of the compiler's the front end does not make. The check counts each by name and does not fail on it, so that any other disagreement does. The first the front end's header says: a `HeapBuf` allocated after a call, whose hint the compiler moves before the call or refuses (`lower/hoist.rs`), 0.6% of the programs. The second it does not say: a `keccak` destination of one cell (5 above), which is rare here: the first one met was the 11,366th program of a run.
 
 ## What agreed, and at how many cases
 
