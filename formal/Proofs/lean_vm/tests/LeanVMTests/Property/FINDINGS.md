@@ -9,7 +9,7 @@ The tests are the Lean files of this directory (Lean alone, run by `lake exe lea
 | `lake exe rust-property` | `scripts/rust-property` | fields, multilinear helpers, Keccak, the streamed hasher, the prover's sponge |
 | `lake exe zkdsl-property` | `scripts/zkdsl-property`, `scripts/rust-verifier-cli` | the zkDSL compiler and the prover on generated programs; the Lean and the Rust verifier on their proofs |
 | `lake exe scheme-property` | `scripts/scheme-property` | leanSPHINCS and leanXMSS, the Rust against the statement's, the leanXMSS key pruned at a height of at most 12 |
-| `lake exe da-property` | `scripts/da-property` | LeanDA's codewords and commitments against the statement's, and a cell's opening against its path's climb to the statement's commitment |
+| `lake exe da-property` | `scripts/da-property` | LeanDA's codewords and commitments against the statement's, a cell's opening against its path's climb to the statement's commitment, and a zero cell at a padding row's index |
 | `lake exe agg-property` | `scripts/agg-property` | the aggregation through the public API: which claims a proof verifies for, bad children, altered signatures |
 | `lake exe guest-property` | `scripts/guest-property` | the recursion guest on honest witnesses with one, two or three hint words changed |
 | `lake exe kernel-property` | `scripts/kernel-property` | the vector kernels: `x8` and `f192x8`, the bit folds, the carry-less word product, the bit transpose |
@@ -130,6 +130,28 @@ No new disagreement between the Rust and the Lean definitions and no production 
 - On this host the default kernel build runs `x8`, `p8-avx512` and `gfni`; the `x4` arm is compiled only without `avx512f`. A temporary build with `-C target-feature=-avx512f` reported `p8-avx2 bitfold-lookup`, and its 1,100 `f192x8` commands matched the default AVX-512 binary, whose answers the Lean driver checks. The `x86` Keccak path exercised against Lean is AVX-512 (`keccak_f` and the batched `hash_many`); `cargo test --release -p keccak256` also runs both the AVX2 and AVX-512 backends against the scalar one.
 - No sidecar state machine exists in this tree; the state machines are the streamed hasher and the transcript sponge.
 
+## What was added on `9c35d83920`, and the fault each check fails on
+
+Each check below was run against a fault seeded in the Rust and then removed. The output is the driver's on that fault.
+
+### A zero cell at a padding row's index (`da-property`)
+
+- **What**: an all-zero blob's row is the zero codeword, as a padding row is. So a cell of it, with its path, climbs to the commitment from every row of the matrix, and for the rows from the number of blobs on only `verify_cell`'s bound `blob_idx < n_blobs` refuses it. The check builds a matrix of 1 to 31 zero blobs, takes one opening, and asks for it at a row's index: the driver's climb must reach the commitment from that row, and the Rust must answer whether the row is a blob's.
+- **The fault**: `verify_cell` bounding the index by `DA_MAX_ROWS` instead (`crates/lean_da/src/commit.rs`). The check of altered openings met it only where it altered the index of a zero blob, after 74 and after 150 cases. This one fails on its first, shrunk to one zero blob whose cell 0 is asked for at row 1:
+
+  ```
+  ✗ a zero cell is refused at a padding row's index failed after 1 test and 5 shrinks.
+      forAll 0
+      forAll 1
+      forAll 0
+      forAll 0
+      forAll 1
+      === failed
+        lhs: "true"
+        rhs: "false"
+  ```
+- **Is it a bug?** No: the Rust has the bound.
+
 ## What agreed, and at how many cases
 
 No disagreement, at these counts on `b55aa8f1cd` (2026-12-11, x86-64 with AVX-512). Before the rebase the checks ran at counts of this order, up to 10,000 zkDSL programs (2026-11-17 and 2026-11-18).
@@ -163,7 +185,7 @@ On `9c35d83920` with the suite ported (2026-12-23, the same machine), all eight 
 - The `x4` arm: it needs AVX2 without AVX-512, and this machine compiles the AVX-512 arms. The alternate build of 2026-12-15 exercised its `p8-avx2` path, and `kernel-property`'s first check pins the default arms so a run on another CPU says so. The kernel harness itself needs AVX-512: it names `x8`, so it is built from inside the repository, where `.cargo/config.toml` asks for the native CPU.
 - A second prover. `zkdsl-property` compared two trees' proofs byte for byte; with one tree, a proof is checked by the two verifiers and by the words it publishes. The statement's own prover (`Spec/Prover`, `leanvm-prove`) is not set beside the Rust's on generated programs.
 - The pool's search in `grind`: the sponge's state machine grinds at most 6 bits, `grind` searches on the thread pool from 10, and the deployed queries grind 17.
-- LeanDA's opening against a statement, which has none (above): the climb is the driver's. And `verify_cell`'s bound `blob_idx < n_blobs` decides a verdict only when the index of an all-zero blob is altered to a padding row's, whose cells and path are the same: with the bound seeded away the check failed after 74 and after 150 cases, more than the default 20.
+- LeanDA's opening against a statement, which has none (above): the climb is the driver's.
 - A malicious prover. The drivers alter proofs, signatures and hints that an honest run produced; they do not forge transcript messages, edit the committed witness, or build a prover that skips `cpu::execute`. The `fuzzing` branch does.
 - A bytecode table built from scratch or with a changed length: the drivers reach the verifiers with programs the compiler made, altered by one or more bytes (`zkdsl-property`), not with an independently generated table.
 - A proof's bytes apart from a whole proof. The Rust reader of a pruned opening is private to the verifier, so the writer (`fiat_shamir_prover::merkle::open`) and the statement's reader (`openWith`) are set beside each other only by the two verifiers, on whole proofs.
