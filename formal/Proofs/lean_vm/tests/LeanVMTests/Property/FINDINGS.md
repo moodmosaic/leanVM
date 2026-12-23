@@ -7,7 +7,7 @@ The tests are the Lean files of this directory (Lean alone, run by `lake exe lea
 | driver | harness | what it compares |
 | --- | --- | --- |
 | `lake exe rust-property` | `scripts/rust-property` | fields, multilinear helpers, Keccak, the streamed hasher, the prover's sponge |
-| `lake exe zkdsl-property` | `scripts/zkdsl-property`, `scripts/rust-verifier-cli` | the zkDSL compiler and the prover on generated programs; the Lean and the Rust verifier on their proofs; the compiler and the front end in Lean on programs changed in a place or two |
+| `lake exe zkdsl-property` | `scripts/zkdsl-property`, `scripts/rust-verifier-cli` | the zkDSL compiler and the prover on generated programs; the Lean and the Rust verifier on their proofs; the compiler and the front end in Lean on programs changed in a place or two, and on every builtin's shapes, listed |
 | `lake exe scheme-property` | `scripts/scheme-property` | leanSPHINCS and leanXMSS, the Rust against the statement's, the leanXMSS key pruned at a height of at most 12; leanXMSS keys built, saved and loaded from their cache (a state machine) |
 | `lake exe da-property` | `scripts/da-property` | LeanDA's codewords and commitments against the statement's, a cell's opening against its path's climb to the statement's commitment, and a zero cell at a padding row's index |
 | `lake exe agg-property` | `scripts/agg-property` | the aggregation through the public API: which claims a proof verifies for, bad children, altered signatures |
@@ -259,6 +259,44 @@ Each check below was run against a fault seeded in the Rust and then removed. Th
   The blocks keep the lines of each program that matter; the driver prints the whole source.
 - **Is it a bug?** Two refusals of the compiler's the front end does not make. The check counts each by name and does not fail on it, so that any other disagreement does. The first the front end's header says: a `HeapBuf` allocated after a call, whose hint the compiler moves before the call or refuses (`lower/hoist.rs`), 0.6% of the programs. The second it does not say: a `keccak` destination of one cell (5 above), which is rare here: the first one met was the 11,366th program of a run.
 
+### Every builtin's shapes, listed (`zkdsl-property`)
+
+- **What**: finding 5 is a shape, a destination one cell short, and the generator of the check above met it once in 11,366 programs. So the shapes are listed and not drawn: 1,775 small programs, one for each shape of 33 builtins and statement forms: `keccak`, `keccak_cells` and `keccak_row`, the assertions, the range check, the six hints, `HeapBuf`, `StackBuf` and their slices, `addr`, list literals, constant arrays, `len`, `const`, `**`, `unroll`, `mul_range`, `match`, `StackBuf` parameters and returns, and a call's targets. A call is legal with every position's standard operand, and each position is then taken through the others, one at a time: a run of no cell, of one, of one less than the legal count, of the legal count and of one more, each as a `StackBuf`, a stack slice, a heap slice, a heap slice from a runtime start, a list and a `HeapBuf` by its name, then a word and a constant. A count goes to 0, 1, its bound and one past it; a destination is laid over its source or written before; zero is spelled each way a program spells it where a literal zero is asked for. On each program the check has three verdicts: the compiler's (the harness's `front`), `Expand.expandProgram`'s on the compiler's tree, and what `crates/zkdsl_compiler/zkDSL.md` says of the shape where it says anything, which the shape carries (`Shapes.Reference`). Where both sides take a shape, the program stores one or two of its words into the public input's cells, the interpreter runs the expansion with those two cells open, and the bytecode must hold on the words the expansion left there and fail on another first word. `lake exe zkdsl-property shapes` prints the table, a row a shape: the three verdicts, what the runs came to, and what parts.
+- **What it gives**: the compiler and the front end both take 641 of the shapes and both refuse 1,040; 85 have no syntax tree, so the front end is not asked. The front end alone takes 9, and the compiler alone none. Of the 641 pairs of runs, 554 hold on both sides (486 of them on a published word, which the bytecode then refuses to hold on changed), 74 fail on both, one stops at the runner's memory, and 12 part. The reference takes 498 of the shapes, rejects 808 and says nothing of 469.
+- **What parts**: 31 rows, each under one of eight records (`Shapes.recorded`: a name and what tells its rows). A parting under no record fails the check, and so does a record that no row is under any more.
+  - A `keccak` or `keccak_cells` destination of one cell, 8 rows, which the front end alone takes: 5 above.
+  - A `HeapBuf` of a runtime size after a call, 1 row, which the compiler's hoisting refuses (`lower/hoist.rs`) and the front end's header says it does not decide.
+  - `addr` of one run taken twice and the two compared, 2 rows: one address to the runner, and two to the interpreter, which places no frame and gives every `Atom.frameAddr` a fresh one. The front end's header names it: a materialization of an `addr` pointer is a value of its own.
+  - A word used before anything wrote it, 2 rows: `hint_log2_ceil` over bits nothing wrote, where the runner's hint reads zeros, and a `mul_range` body that stores into a `StackBuf` its function never wrote, where the runner links the caller's cell to the helper's and the interpreter needs a call's argument as a word. The reference says to write the cells first.
+  - A store through a runtime index past its `HeapBuf`, 1 row: the cell it lands on is another's in the runner's memory and nobody's in the interpreter's, which fixes no layout.
+  - A `hint_decompose_digits_exponent` whose exponent is at or past `2^nbits`, or whose runtime start is at or past `g^128`, 7 rows: the runner's hint answers and the interpreter's refuses.
+  - `keccak_cells` of a heap slice from a runtime start, 7 rows, and `addr` outside a whole right-hand side, 3 rows: both sides take them and the reference does not.
+- **The faults**: five in the front end, each failing the check, which draws nothing and so fails the same way every time. A `hint_limbs` destination of four cells taken (`cells.length ≤ 4`):
+
+  ```
+  ✗ the compiler and the front end agree with the reference on every shape failed after 1 test and 0 shrinks.
+      hint_limbs, `dest` `StackBuf(4)`: the front end alone takes it; the reference rejects it
+          dest = StackBuf(4)
+          v = same(340282366920938463463374607431768211456 + 18446744073709551616 * 6 + 5)
+          hint_limbs(dest, v)
+      the compiler: compile-panic line 6: hint_limbs destination must have 1..=3 cells
+      the front end: expands
+      1 shapes of 1775 on which two of the compiler, the front end and the reference part, under no record
+  ```
+
+  The windows of `hint_windows_exponent` written from the destination's first cell, its `at` dropped:
+
+  ```
+      hint_windows_exponent, `at = 1`, two windows, `dest` `StackBuf(3)`: the expansion alone holds
+          hint_windows_exponent(d, v, 0, 4, 2, 1)
+          shown[1] = d[1]
+          shown[GEN] = d[2]
+      the expansion holds; the bytecode: execute-error ExecError { pc: 8, site: "main (line 8)", fault: Conflict { cell: 3, had: F192 { c0: 32, c1: 0, c2: 0 }, new: F192 { c0: 1, c1: 0, c2: 0 }, hint: None } }
+  ```
+
+  And the three faults of the check above: with no cap on a range check's bound, the rows `k = 1073741825` and `k = 4294967296` of the range check are taken by the front end alone; with the base of `b ** 0` left out, the row "a call to the power `0`, the call's assertion failing" holds in the expansion alone; with a power multiplying at the exponent's zero bits, seven rows of a word to a power do.
+- **Is it a bug?** No new disagreement between the compiler and the front end: on 1,775 shapes the only programs one side takes and the other refuses are finding 5's and the hoisting's.
+
 ## What agreed, and at how many cases
 
 No disagreement, at these counts on `b55aa8f1cd` (2026-12-11, x86-64 with AVX-512). Before the rebase the checks ran at counts of this order, up to 10,000 zkDSL programs (2026-11-17 and 2026-11-18).
@@ -286,13 +324,14 @@ On `2c98533032` after the changes above (2026-12-15, the same machine), all eigh
 
 On `9c35d83920` with the suite ported (2026-12-23, the same machine), all eight drivers passed at their default counts three times, and a longer run passed at: `lean-property` 1,000; `rust-property` 1,000 per check; `kernel-property` 1,000; `scheme-property` 100 each, five times, on keys of 8 to 4,096 leaves; `da-property` 40 (11 commitments); `zkdsl-property` 500 programs and 101 verifier cases; `MADHOUSE=1 agg-property` 200 sequences; and `guest-property` 2,000 per kind and check.
 
-The checks added on `9c35d83920` (above) passed at their default counts, the same day and machine, and at: the leanXMSS state machine, 300 random sequences; the front end against the compiler, 200,000 programs.
+The checks added on `9c35d83920` (above) passed at their default counts, the same day and machine, and at: the leanXMSS state machine, 300 random sequences; the front end against the compiler, 200,000 programs. The shapes are 1,775 at any count.
 
 ## What is not covered
 
 - A direct differential of `pcs` and `keccak_gkr` at unusual depths and batches (4 above).
 - The `x4` arm: it needs AVX2 without AVX-512, and this machine compiles the AVX-512 arms. The alternate build of 2026-12-15 exercised its `p8-avx2` path, and `kernel-property`'s first check pins the default arms so a run on another CPU says so. The kernel harness itself needs AVX-512: it names `x8`, so it is built from inside the repository, where `.cargo/config.toml` asks for the native CPU.
 - A second prover. `zkdsl-property` compared two trees' proofs byte for byte; with one tree, a proof is checked by the two verifiers and by the words it publishes. The statement's own prover (`Spec/Prover`, `leanvm-prove`) is not set beside the Rust's on generated programs.
+- A shape off in two positions at once: the list varies one position of a legal call at a time, with a few overlaps written by hand. Nor a `mul_range` that never reaches its stop: those five shapes are compiled in a function `main` does not call.
 - The front end against the compiler on a program whose changes move an address or a line: its verdict is compared, its runs are not (above). Nor is the bytecode set beside the expansion instruction by instruction, which is the certificate checker's work; the two are run, and their verdicts compared.
 - A grind of the deployed size: the sponge's state machine grinds up to 12 bits, on the thread pool from 10, and the deployed queries grind 17.
 - LeanDA's opening against a statement, which has none (above): the climb is the driver's.
@@ -309,5 +348,7 @@ A failing run is usually the test. Each of these was a bug in a driver's first d
 - `agg-property`'s model of `OutputClaims::Only`, in three places.
 
 One lasted until 2026-12-11. `agg-property` expected a proof to be refused for its two claim lists exchanged, unless both were empty. But a list's numbers name its own scheme's keys, so two lists of the same numbers, exchanged, are the proof's own claims, and it verifies. The 285th random sequence found it, shrunk to a proof of `0:1,1:2` under both schemes. The model now expects refusal only when the exchanged lists differ from the proof's: by hand, `node - 0:1 0:2 -` then `verify 0 0:2 0:1 - sorted` (tabs between the fields) prints `false`, and `verify 0 0:1 0:2 - sorted` `true`.
+
+The shapes' first table had 14 rows that parted by the list's own fault, in six ways, all fixed before anything was recorded: the reference misread in five places (a list as `keccak_row`'s `cap=`, an integer start past `2^32`, a constant array's element as a size, a slice's end written `k + lo`, a `StackBuf` element as a plain call's target); a published cell that the hint or the empty loop never wrote; a published pointer, which each runner places where it likes; the interpreter's memory left at its default `2^16` words where the runner's grows to `2^28`; the interpreter given a discrete logarithm with no bound where the runner's hints search below `2^40` at most; and a `keccak_row` under `val` whose message held a byte where the value goes, so that the legal row failed on both sides.
 
 The 2026-12-15 default runs found five more harness bugs, all fixed before reporting: four in `zkdsl-property` (the removed `pad_tail=` and `cap=` keywords, a published word above 128 bits, and a Keccak input with a nonzero top limb), and `Files.digestIsThirtyTwoBytes` generating no 32-byte case. The unread `wots_chain` starts were not a driver bug: they were added to finding 2.
