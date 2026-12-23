@@ -7,10 +7,10 @@ The guest (`guests/lean_ethereum.py`) reads its witness through `hint_witness`, 
 streams, and what it reads is the prover's to choose: a hint is sound only if the guest then
 constrains it. This driver takes the witness of an honest aggregation, changes one word of one hint
 (a bit flipped, or the word replaced), runs the guest again on the same public input, and requires
-that it **refuses** (`scripts/guest-property`, `leanvm-guest-property`, which captures the witness
-through the public `isa::Prover` interface and runs `cpu::execute`). A changed hint the guest
-accepts is a value the prover is free to choose; whether that matters is then a question about
-that hint.
+that it **refuses** (`scripts/guest-property`, `leanvm-guest-property`, which reads the witness
+through the hook `aggregation`'s tests forge one with and runs `cpu::execute`). A changed hint the
+guest accepts is a value the prover is free to choose; whether that matters is then a question
+about that hint.
 
 Some words are never read, and the guest accepts any value there. They are named here, each with
 the rule the driver checks in place of refusal, so that a new accepted word is a failure:
