@@ -1,9 +1,9 @@
 # leanVM's production primitives on a line protocol, so that `lake exe rust-property`
 # (cli/RustProperty.lean) can set their results beside the Lean definitions' on generated inputs:
-# the fields of the verifier and of both prover trees, Keccak-f[1600] one state and many at a time,
+# the fields of the verifier and of the prover, Keccak-f[1600] one state and many at a time,
 # Keccak-256 at once, batched and streamed, and the prover's Fiat-Shamir sponge.
 #
-# leanVM is this repository (`../../../..`); `Cargo.lock` is its.
+# leanVM is this repository (`../../../../..`); `Cargo.lock` is its.
 [package]
 name = "leanvm-rust-property"
 version = "0.0.0"
@@ -14,11 +14,10 @@ publish = false
 [workspace]
 
 [dependencies]
-verifier = { path = "../../../../crates/verifier" }
-keccak256 = { path = "../../../../crates/keccak256" }
-fiat_shamir_prover = { path = "../../../../crates/fiat_shamir_prover" }
-stable_primitives = { path = "../../../../crates/stable_prover/primitives" }
-experimental_primitives = { path = "../../../../crates/experimental_prover/primitives" }
+verifier = { path = "../../../../../crates/verifier" }
+keccak256 = { path = "../../../../../crates/keccak256" }
+fiat_shamir_prover = { path = "../../../../../crates/prover/fiat_shamir_prover" }
+primitives = { path = "../../../../../crates/prover/primitives" }
 
 [profile.release]
 codegen-units = 1
