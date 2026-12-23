@@ -1,16 +1,15 @@
 import Hedgehog
-import Statement.Field
+import Fast.FieldCopy
 
 /-!
 # The vector kernels against the Lean definitions, on generated inputs
 
-The prover trees carry their field arithmetic in eight-lane vector kernels: the experimental
-tree's `x8` (the coefficient layout, in the leaf and the GKR message) and `f128x8` (the plane
-layout, in the stack opening), its GFNI bit folds, and the stable tree's `lanes`, with the
-carry-less word products and the byte operations every Keccak round uses. Each kernel has a
-portable body the tests hold the vector arms to, bit for bit; this driver holds the arms this
-machine compiles (the first check says which) to the Lean definitions of the fields and of the
-bit-level operations, on generated inputs.
+The prover carries its field arithmetic in eight-lane vector kernels: `x8` (the coefficient
+layout, in the leaf and the GKR message), `f192x8` (the plane layout, in the stack opening) and
+the GFNI bit folds, with the carry-less word product every field product is built from and the
+bit transpose of sixty-four bytes. Each kernel has a portable body the tests hold the vector arms
+to, bit for bit; this driver holds the arms this machine compiles (the first check says which) to
+the Lean definitions of the fields and of the bit-level operations, on generated inputs.
 
     cargo build --release --manifest-path scripts/kernel-property/Cargo.toml
     lake build kernel-property
@@ -75,12 +74,6 @@ def genLane : Gen UInt64 :=
     Gen.integral (.exponential 0 (UInt64.ofNat (2 ^ 64 - 1))),
     Gen.integral (.constant 0 (UInt64.ofNat (2 ^ 64 - 1)))]
 
-/-- A word below `2^32`, the field map's images. -/
-def genLane32 : Gen UInt64 :=
-  Gen.choice [Gen.integral (.constant 0 3),
-    Gen.integral (.exponential 0 (UInt64.ofNat (2 ^ 32 - 1))),
-    Gen.integral (.constant 0 (UInt64.ofNat (2 ^ 32 - 1)))]
-
 def genK : Gen K := K.ofLane <$> genLane
 
 def genE : Gen E := do
@@ -124,17 +117,6 @@ def clmul (a b : UInt64) : UInt64 × UInt64 :=
 def lowBits (b : UInt64) : List Nat :=
   (List.range 8).filter (fun s ↦ b.toNat.testBit s)
 
-/-- A byte through a GF(2)-linear map: the images of its set bits, added. -/
-def byteImage (images : List UInt64) (b : UInt64) : UInt64 :=
-  lowBits b |>.foldl (fun acc s ↦ acc ^^^ images[s]!) 0
-
-/-- A sixteen-bit field through a GF(2)-linear map to `32` bits. -/
-def fieldImage (images : List UInt64) (v : UInt64) : UInt64 :=
-  (List.range 16).filter (fun s ↦ v.toNat.testBit s) |>.foldl (fun acc s ↦ acc ^^^ images[s]!) 0
-
-/-- `x`'s `n`-th byte, `n < 8`. -/
-def byteOf (w : UInt64) (n : Nat) : UInt64 := (w >>> (8 * n).toUInt64) &&& 255
-
 /-- The bit transpose: word `w`'s bit `8·c + k` is `x[k]`'s bit `8·w + c`, the 8 by 64 matrix
 transposed, byte `n`'s bit `k` to byte `k`'s bit `n`. -/
 def transposeBits (x : List UInt64) : List UInt64 :=
@@ -143,21 +125,6 @@ def transposeBits (x : List UInt64) : List UInt64 :=
       acc ^^^ (List.range 8
         |>.filter (fun k ↦ (x[k]! >>> (8 * w + c).toUInt64).toNat.testBit 0)
         |>.foldl (fun a k ↦ a ^^^ ((1 : UInt64) <<< (8 * c + k).toUInt64)) 0)) 0
-
-/-- The word transpose of eight rows of eight, in row-major order. -/
-def transposeWords (rows : List (List UInt64)) : List UInt64 :=
-  (List.range 8).flatMap fun c ↦ rows.map (·[c]!)
-
-/-- The byte transpose of sixteen rows of eight words: word `n`'s byte `b` is row `b`'s byte
-`n`, the word as low then high. -/
-def transposeBytes (rows : List (List UInt64)) : List (UInt64 × UInt64) :=
-  (List.range 64).map fun n ↦
-    let byteB (b : Nat) : UInt64 := byteOf ((rows[b]!)[n / 8]!) (n % 8)
-    let half (lo : Bool) : UInt64 :=
-      (List.range 8).map (fun b' ↦
-        ((byteB ((if lo then 0 else 8) + b')).toNat * 256 ^ b').toUInt64)
-        |>.foldl (fun a b ↦ a ^^^ b) 0
-    (half true, half false)
 
 /-- The row's bits through the fold's weights: `⊕ { w[8·j+s] : bit `s` of byte `j` is set }`. -/
 def foldRow (w : List E) (row : List UInt8) : E :=
@@ -204,7 +171,7 @@ def evenOddOut (a b : List E) : List E :=
 
 /-! ## The checks -/
 
-/-- The experimental `x8`, coefficient layout: the products, their sum, the mixed products, the
+/-- The `x8`, coefficient layout: the products, their sum, the mixed products, the
 shuffles; and the arms the binary compiled, which must be this machine's wide ones. -/
 def x8 (rust : Driver) : Property IO := propertyM do
   let a ← forAllWith (reprStr ∘ List.flatMap eWords) gen8E
@@ -223,7 +190,7 @@ def x8 (rust : Driver) : Property IO := propertyM do
     (← rust.ask (["x8ie"] ++ ab ++ bb)) === scalars (interleaveOut a b)
     (← rust.ask (["x8de"] ++ ab ++ bb)) === scalars (evenOddOut a b)
 
-/-- The experimental `f128x8`, plane layout: the products reduced whole and per lane, the even
+/-- The `f192x8`, plane layout: the products reduced whole and per lane, the even
 and odd lanes, the mixed products, the folds. -/
 def p8 (rust : Driver) : Property IO := propertyM do
   let a ← forAllWith (reprStr ∘ List.flatMap eWords) gen8E
@@ -254,7 +221,7 @@ def p8 (rust : Driver) : Property IO := propertyM do
       === scalars [sum8 (products a c), sum8 (products absum (c.zipWith (· + ·) d))]
     (← rust.ask (["p8ml"] ++ ab ++ (c.flatMap eWords))) === scalars [sum8 (products a c)]
 
-/-- The experimental bit folds: the rows' folded words, the rows past the input zero, and the
+/-- The bit folds: the rows' folded words, the rows past the input zero, and the
 same rows given as columns. -/
 def bitfolds (rust : Driver) : Property IO := propertyM do
   let w ← forAllWith (reprStr ∘ List.flatMap eWords) (Gen.list (.singleton 64) genE)
@@ -275,68 +242,16 @@ def bitfolds (rust : Driver) : Property IO := propertyM do
     (← rust.ask (["bcols"] ++ ws ++ (cols.flatMap bytes)))
       === scalars (foldRows w (colsToRows cols))
 
-/-- The stable lanes: the products, their sum, the mixed products. -/
-def slanes (rust : Driver) : Property IO := propertyM do
-  let a ← forAllWith (reprStr ∘ List.flatMap eWords) gen8E
-  let b ← forAllWith (reprStr ∘ List.flatMap eWords) gen8E
-  let c ← forAllWith (reprStr ∘ List.flatMap eWords) gen8E
-  let k ← forAllWith (reprStr ∘ List.map kWord) gen8K
-  pure do
-    let ab := a.flatMap eWords
-    let bb := b.flatMap eWords
-    classify "a zero input lane" (a.any zeroE || b.any zeroE || c.any zeroE)
-    classify "a zero input K word" (k.any (·.lane == 0))
-    (← rust.ask (["s8mul"] ++ ab ++ bb)) === scalars (products a b)
-    (← rust.ask (["s8sum"] ++ ab ++ bb)) === line (sum8 (products a b))
-    (← rust.ask (["s8base"] ++ (c.flatMap eWords) ++ (k.map kWord))) === scalars (mixed c k)
-
-/-- The carry-less products of words: the low halves of eight, the sum of the eight whole, and
-one at a time. -/
-def clmuls (rust : Driver) : Property IO := propertyM do
-  let p ← forAllWith (reprStr ∘ List.map lane) gen8W
-  let q ← forAllWith (reprStr ∘ List.map lane) gen8W
+/-- The carry-less product of two words, and the bit transpose of eight. -/
+def words (rust : Driver) : Property IO := propertyM do
   let u ← forAll genLane
   let v ← forAll genLane
-  pure do
-    let pw := p.map lane
-    let qw := q.map lane
-    let lo := p.zipWith (fun a b ↦ (clmul a b).1) q
-    cover 20 "a zero input word" (p.contains 0 || q.contains 0 || u == 0 || v == 0)
-    classify "a small input word" (p.any (· ≤ 3) || q.any (· ≤ 3))
-    let hi := p.zipWith (fun a b ↦ (clmul a b).2) q
-    (← rust.ask (["clmul"] ++ pw ++ qw)) === lanes lo
-    (← rust.ask (["wide"] ++ pw ++ qw))
-      === lanes [lo.foldl (fun a b ↦ a ^^^ b) 0, hi.foldl (fun a b ↦ a ^^^ b) 0]
-    (← rust.ask (["mwide", lane u, lane v])) === lanes ((clmul u v).1 :: (clmul u v).2 :: [])
-
-/-- A byte as a word. -/
-def genByteW : Gen UInt64 :=
-  Gen.choice [Gen.integral (.constant 0 3), Gen.integral (.constant 0 255)]
-
-/-- The byte operations: the byte and field maps, the three transposes. -/
-def byteops (rust : Driver) : Property IO := propertyM do
-  let images ← forAllWith (reprStr ∘ List.map lane) (Gen.list (.singleton 8) genByteW)
   let x ← forAllWith (reprStr ∘ List.map lane) gen8W
-  let fimages ← forAllWith (reprStr ∘ List.map lane) (Gen.list (.singleton 16) genLane32)
-  let rows ← forAllWith (reprStr ∘ List.flatMap (List.map lane)) (Gen.list (.singleton 8) gen8W)
-  let trows ← forAllWith (reprStr ∘ List.flatMap (List.map lane)) (Gen.list (.singleton 16) gen8W)
   pure do
-    classify "byte map images include a zero" (images.any (· == 0))
-    classify "field map images include a zero" (fimages.any (· == 0))
-    classify "a zero byte map image" (images.contains 0)
-    classify "a small byte map image" (images.any (· ≤ 3))
-    (← rust.ask (["mapb"] ++ (images.map lane) ++ (x.map lane)))
-      === lanes (x.map fun w ↦
-        (List.range 8).map (fun n ↦
-          (byteImage images (byteOf w n)).toNat * 256 ^ n |>.toUInt64)
-          |>.foldl (fun a b ↦ a ^^^ b) 0)
-    (← rust.ask (["mapf"] ++ (fimages.map lane) ++ (x.map lane)))
-      === lanes ((List.range 4).flatMap fun plane ↦
-        x.map fun w ↦ fieldImage fimages ((w >>> (16 * plane).toUInt64) &&& 65535))
+    cover 20 "a zero input word" (u == 0 || v == 0 || x.contains 0)
+    classify "a small factor" (u ≤ 3 || v ≤ 3)
+    (← rust.ask (["mwide", lane u, lane v])) === lanes ((clmul u v).1 :: (clmul u v).2 :: [])
     (← rust.ask (["tbits"] ++ (x.map lane))) === lanes (transposeBits x)
-    (← rust.ask (["twords"] ++ rows.flatMap (List.map lane))) === lanes (transposeWords rows)
-    let tb := (transposeBytes trows).flatMap (fun (lo, hi) ↦ lo :: hi :: [])
-    (← rust.ask (["tbytes"] ++ trows.flatMap (List.map lane))) === lanes tb
 
 end KernelProperty
 
@@ -348,11 +263,10 @@ def main (args : List String) : IO UInt32 := do
   let cases (p : Property IO) : Property IO := (args[1]?.bind String.toNat?).elim p p.withTests
   let select ← Selection.fromEnv
   let ok ← checkGroup "the vector kernels against the Lean definitions" [
-    ("the experimental x8, coefficient layout", cases (KernelProperty.x8 rust)),
-    ("the experimental f192x8, plane layout", cases (KernelProperty.p8 rust)),
-    ("the experimental bit folds", (cases (KernelProperty.bitfolds rust)).withCoverFrom 100),
-    ("the stable lanes", cases (KernelProperty.slanes rust)),
-    ("the carry-less word products", (cases (KernelProperty.clmuls rust)).withCoverFrom 100),
-    ("the byte operations", cases (KernelProperty.byteops rust))]
+    ("the x8, coefficient layout", cases (KernelProperty.x8 rust)),
+    ("the f192x8, plane layout", cases (KernelProperty.p8 rust)),
+    ("the bit folds", (cases (KernelProperty.bitfolds rust)).withCoverFrom 100),
+    ("the carry-less word product and the bit transpose",
+      (cases (KernelProperty.words rust)).withCoverFrom 100)]
     (select := select)
   return if ok then 0 else 1

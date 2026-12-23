@@ -1,10 +1,9 @@
 # leanVM's vector kernels on a line protocol, so that `lake exe kernel-property`
 # (cli/KernelProperty.lean) can set their results beside the Lean definitions' on generated
-# inputs: the experimental tree's eight-lane products in both layouts and its bit folds, and
-# the stable tree's lanes, carry-less word products and byte operations, as compiled for this
-# machine's CPU.
+# inputs: the prover's eight-lane products in both layouts, its bit folds, its carry-less word
+# product and its bit transpose, as compiled for this machine's CPU.
 #
-# leanVM is this repository (`../../../..`); `Cargo.lock` is its.
+# leanVM is this repository (`../../../../..`); `Cargo.lock` is its.
 [package]
 name = "leanvm-kernel-property"
 version = "0.0.0"
@@ -15,8 +14,7 @@ publish = false
 [workspace]
 
 [dependencies]
-stable_primitives = { path = "../../../../crates/stable_prover/primitives" }
-experimental_primitives = { path = "../../../../crates/experimental_prover/primitives" }
+primitives = { path = "../../../../../crates/prover/primitives" }
 
 [profile.release]
 codegen-units = 1
