@@ -6,11 +6,19 @@
 //!                              the guest ran on: `sphincs`, `xmss`, `blob`, `both` (a signature of
 //!                              each scheme and a blob), or `parent` (a node over two such children);
 //!                              prints the hint streams, `name:entries:words` each
+//!     node OWN CHILD...        likewise a node over its children, each a leaf of the kinds its word names
+//!                              (`s` a leanSPHINCS signature, `x` a leanXMSS signature, `b` a blob) or `p`, a
+//!                              node over two leaves; `OWN` names what the node itself covers, `-` nothing.
+//!                              A digit before the kinds is the signer, whose key, message and blob they
+//!                              are: two words of one signer cover one claim twice. Without it the signer
+//!                              is the child's place, from 1, and the node's own is 9
 //!     change STREAM ENTRY WORD c0 c1 c2   run the guest on the kept witness with one word of one
 //!                              entry of one stream set to the word of limbs `c0`, `c1`, `c2`:
 //!                              `refused <why>`, `accepted`, or `same` if the word was that already
 //!     flip STREAM ENTRY WORD BIT   run it with one bit of that word flipped (0..63 limb 0, 64..127
 //!                              limb 1, 128..191 limb 2): likewise
+//!     power STREAM ENTRY WORD K    run it with that word set to `g^K`: likewise
+//!     scale STREAM ENTRY WORD K    run it with that word multiplied by `g^K`, `K` an integer: likewise
 //!     change2 ...              two words changed together (a test helper)
 //!     change3 ...              three words changed together (a test helper)
 //!     swap STREAM ENTRY OTHER  run it with two entries of one stream exchanged: likewise
@@ -44,8 +52,15 @@ fn keep((node, witness, public_input): (Node, Witness, [F192; 2])) -> Node {
     node
 }
 
-/// A node of signer `k`: its leanSPHINCS signature, its leanXMSS signature, its blob, as asked.
-fn leaf(k: u8, sphincs: bool, xmss: bool, blob: bool) -> Result<Node, String> {
+/// What a node covers itself: leanXMSS signatures, leanSPHINCS signatures, a blob's matrix.
+type Raw = (
+    Vec<(lean_xmss::LeanXmssPublicKey, lean_xmss::Message, lean_xmss::LeanXmssSignature)>,
+    Vec<(lean_sphincs::LeanSphincsPublicKey, lean_sphincs::Message, lean_sphincs::LeanSphincsSignature)>,
+    Option<lean_da::BlobMatrix>,
+);
+
+/// Signer `k`'s leanSPHINCS signature, its leanXMSS signature, its blob, as asked.
+fn raw(k: u8, sphincs: bool, xmss: bool, blob: bool) -> Result<Raw, String> {
     let message = [k; 40];
     let raw_sphincs = if sphincs {
         vec![(lean_sphincs::key_gen(&[k; 32]), message, lean_sphincs::sign(&[k; 32], &message))]
@@ -65,7 +80,82 @@ fn leaf(k: u8, sphincs: bool, xmss: bool, blob: bool) -> Result<Node, String> {
     } else {
         None
     };
+    Ok((raw_xmss, raw_sphincs, matrix))
+}
+
+/// A node of signer `k` alone.
+fn leaf(k: u8, sphincs: bool, xmss: bool, blob: bool) -> Result<Node, String> {
+    let (raw_xmss, raw_sphincs, matrix) = raw(k, sphincs, xmss, blob)?;
     captured(&[], raw_xmss, raw_sphincs, matrix.as_ref()).map(keep)
+}
+
+/// The signer and the kinds a word names: `s`, `x`, `b`, or `-` for none, after the signer's digit if it has one.
+fn kinds(word: &str, signer: u8) -> Result<(u8, bool, bool, bool), String> {
+    let (signer, word) = match word.chars().next().and_then(|c| c.to_digit(10)) {
+        Some(digit) => (digit as u8, &word[1..]),
+        None => (signer, word),
+    };
+    if word != "-" && !word.chars().all(|c| "sxb".contains(c)) {
+        return Err(format!("not a kind: {word}"));
+    }
+    Ok((signer, word.contains('s'), word.contains('x'), word.contains('b')))
+}
+
+/// Child `k` of a node, of the kinds its word names, or under `p` a node over two leaves. A child is proved once
+/// and kept: a node's capture then costs its own proof.
+fn child(k: u8, word: &str) -> Result<Node, String> {
+    static CHILDREN: Mutex<Vec<((u8, String), Node)>> = Mutex::new(Vec::new());
+    let node = if word == "p" {
+        let key = (k, word.to_string());
+        if let Some((_, node)) = CHILDREN.lock().unwrap().iter().find(|(have, _)| *have == key) {
+            return Ok(node.clone());
+        }
+        let below = [leaf(16 + 2 * k, true, false, false)?, leaf(17 + 2 * k, false, true, false)?];
+        (key, captured(&below, Vec::new(), Vec::new(), None).map(keep)?)
+    } else {
+        let (signer, sphincs, xmss, blob) = kinds(word, k)?;
+        if !(sphincs || xmss || blob) {
+            return Err("a child covers a claim".into());
+        }
+        let key = (signer, format!("{sphincs}{xmss}{blob}"));
+        if let Some((_, node)) = CHILDREN.lock().unwrap().iter().find(|(have, _)| *have == key) {
+            return Ok(node.clone());
+        }
+        (key, leaf(signer, sphincs, xmss, blob)?)
+    };
+    let (key, node) = node;
+    CHILDREN.lock().unwrap().push((key, node.clone()));
+    Ok(node)
+}
+
+/// The kept witness's streams, `name:entries:words` each, once the guest accepts it as it is.
+fn streams() -> Result<String, String> {
+    let captured = CAPTURED.lock().unwrap();
+    let (witness, public_input) = captured.as_ref().ok_or("nothing captured")?;
+    if guest(witness, *public_input, false) != "accepted" {
+        return Err("the guest refuses the honest witness".into());
+    }
+    Ok(witness
+        .iter()
+        .map(|(name, entries)| format!("{name}:{}:{}", entries.len(), entries.iter().map(Vec::len).max().unwrap_or(0)))
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
+/// Run the guest on the kept witness with one word made another: `same` if `change` leaves it as it is.
+fn reworded(stream: &str, entry: &str, word: &str, change: impl FnOnce(F192) -> F192) -> Result<String, String> {
+    let captured = CAPTURED.lock().unwrap();
+    let (witness, public_input) = captured.as_ref().ok_or("nothing captured")?;
+    let mut witness = witness.clone();
+    let entries = &mut witness.get_mut(number(stream)?).ok_or("no such stream")?.1;
+    let entry = entries.get_mut(number(entry)?).ok_or("no such entry")?;
+    let slot = entry.get_mut(number(word)?).ok_or("no such word")?;
+    let value = change(*slot);
+    if *slot == value {
+        return Ok("same".into());
+    }
+    *slot = value;
+    Ok(guest(&witness, *public_input, false))
 }
 
 /// Run the guest on a witness: `accepted`, or why it was refused; with `prove`, prove and verify too.
@@ -103,18 +193,25 @@ fn run(line: &[&str]) -> Result<String, String> {
                 }
                 _ => return Err("no such kind".into()),
             };
-            let captured = CAPTURED.lock().unwrap();
-            let (witness, public_input) = captured.as_ref().ok_or("nothing captured")?;
-            if guest(witness, *public_input, false) != "accepted" {
-                return Err("the guest refuses the honest witness".into());
-            }
-            witness
-                .iter()
-                .map(|(name, entries)| {
-                    format!("{name}:{}:{}", entries.len(), entries.iter().map(Vec::len).max().unwrap_or(0))
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
+            streams()?
+        }
+        ["node", own, children @ ..] => {
+            let below =
+                children.iter().enumerate().map(|(i, word)| child(i as u8 + 1, word)).collect::<Result<Vec<_>, _>>()?;
+            let (signer, sphincs, xmss, blob) = kinds(own, 9)?;
+            let (raw_xmss, raw_sphincs, matrix) = raw(signer, sphincs, xmss, blob)?;
+            captured(&below, raw_xmss, raw_sphincs, matrix.as_ref()).map(keep)?;
+            streams()?
+        }
+        ["power", stream, entry, word, k] => {
+            let power = F192::from(primitives::field::g_pow(number(k)?));
+            reworded(stream, entry, word, |_| power)?
+        }
+        ["scale", stream, entry, word, k] => {
+            let k: i64 = k.parse().map_err(|_| format!("not an integer: {k}"))?;
+            let power = F192::from(primitives::field::g_pow(k.unsigned_abs() as usize));
+            let factor = if k < 0 { power.inv() } else { power };
+            reworded(stream, entry, word, |honest| honest * factor)?
         }
         [op @ ("change" | "prove"), stream, entry, word, c0, c1, c2] => {
             let captured = CAPTURED.lock().unwrap();

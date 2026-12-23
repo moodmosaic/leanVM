@@ -11,7 +11,7 @@ The tests are the Lean files of this directory (Lean alone, run by `lake exe lea
 | `lake exe scheme-property` | `scripts/scheme-property` | leanSPHINCS and leanXMSS, the Rust against the statement's, the leanXMSS key pruned at a height of at most 12; leanXMSS keys built, saved and loaded from their cache (a state machine) |
 | `lake exe da-property` | `scripts/da-property` | LeanDA's codewords and commitments against the statement's, a cell's opening against its path's climb to the statement's commitment, and a zero cell at a padding row's index |
 | `lake exe agg-property` | `scripts/agg-property` | the aggregation through the public API: which claims a proof verifies for, bad children, altered signatures |
-| `lake exe guest-property` | `scripts/guest-property` | the recursion guest on honest witnesses with one, two or three hint words changed |
+| `lake exe guest-property` | `scripts/guest-property` | the recursion guest on honest witnesses with one, two or three hint words changed, of five nodes written out; with one word changed, of generated nodes of one to four children |
 | `lake exe kernel-property` | `scripts/kernel-property` | the vector kernels: `x8` and `f192x8`, the bit folds, the carry-less word product, the bit transpose |
 
 To build and run one, from `formal/Proofs/lean_vm`:
@@ -82,10 +82,10 @@ Fixed on `main` in `b37b369ce`, "fix: experimental mle_eval_par returns zero on 
   - the pull side's slots of `block_group_order` ("pull's slots go unread");
   - both words of a `wots_chain` start slot for a chain `i >= 2` at its top digit (`d == steps`), since `wots_chain` copies starts into the hash value slots only for `i // 2 == 0` and leaves the later top-digit starts unread; `crates/aggregation/src/hints.rs` and `crates/aggregation/src/tests.rs` name the same rule, "a chain at the top digit's start is its end" and "unwalked chain's start unread".
 
-  And an active cap node's flag may be any nonzero `K` word, since it is only compared with zero. `merkle_children` is no longer among them: since `efe5a080c1` it hints the sibling alone, two words a level, and a bit flipped in each of the parent's 9,504 words is refused every time.
+  And an active cap node's flag may be any nonzero `K` word, since it is only compared with zero. One word is read and is the prover's all the same: `da_pick`, the slot of the DA digest a node publishes, a child's or its own. A node with a blob publishes its own, and another picks: two slots of one digest, of one blob under two children or of no blob (the zero digest), are the same statement, and the guest accepts either. `merkle_children` is no longer among them: since `efe5a080c1` it hints the sibling alone, two words a level, and a bit flipped in each of the parent's 9,504 words is refused every time.
 - **See it**: `lake exe guest-property`; `cli/GuestProperty.lean` states each of these as the rule it checks in place of refusal, so the run passes, and any other accepted word fails it. By hand, after `capture parent`, `flip 18 0 2 1` (a flag from 1 to 3) answers `accepted` and `flip 18 0 2 0` (to 0) `refused`; the stream numbers are the order `capture` prints.
 - **Is it a bug?** Not that reading shows. An unread word constrains nothing because nothing depends on it, and a nonzero flag is the same witness written otherwise: a proof exists for the same claims either way. In the blob node no changed word is accepted; in the signature nodes only the unread `wots_chain` starts are.
-- **Already known**: the `fuzzing` branch's `guest-forge` target found the same cells. Its `crates/fuzz/suppressions.txt` lists `block_group_order`, `merkle_cap_active` and `merkle_caps` for the same reasons, and `merkle_children` as it was before the pruned openings, and it leaves a child stream's padding alone as documented unread. It also lists `child_mono` and `da_pick`. This driver's parent has both and refuses both changed, for reasons of this witness: another `child_mono` takes the other walk of a claim list, whose hints (`child_claim_index`) the witness lacks, and another `da_pick` is out of its bound or publishes another DA digest than the public input's, the two children's digests differing here. The two tools were written apart and agree.
+- **Already known**: the `fuzzing` branch's `guest-forge` target found the same cells. Its `crates/fuzz/suppressions.txt` lists `block_group_order`, `merkle_cap_active` and `merkle_caps` for the same reasons, and `merkle_children` as it was before the pruned openings, and it leaves a child stream's padding alone as documented unread. It also lists `child_mono` and `da_pick`. This driver's parent has both and refuses both changed, for reasons of this witness: another `child_mono` takes the other walk of a claim list, whose hints (`child_claim_index`) the witness lacks, and another `da_pick` is out of its bound or publishes another DA digest than the public input's, the two children's digests differing here. The two tools were written apart and agree. On the generated nodes (below) `da_pick` is accepted for the slots of the honest one's digest and no other, and `child_mono` changed is refused.
 - **Worth doing**: nothing required. Pinning the flag to 1 would make the witness canonical.
 
 ### Two words changed at once (no bug found)
@@ -365,6 +365,38 @@ Each check below was run against a fault seeded in the Rust and then removed. Th
   And the three faults of the check above: with no cap on a range check's bound, the rows `k = 1073741825` and `k = 4294967296` of the range check are taken by the front end alone; with the base of `b ** 0` left out, the row "a call to the power `0`, the call's assertion failing" holds in the expansion alone; with a power multiplying at the exponent's zero bits, seven rows of a word to a power do.
 - **Is it a bug?** No new disagreement between the compiler and the front end: on 1,775 shapes the only programs one side takes and the other refuses are finding 5's and the hoisting's. Of the runs that part, one cause was written nowhere, the interpreter's bounds on the digits hint (6 above). The reference is narrower than both sides on `keccak_cells` and on `addr` (7 and 8 above).
 
+### A hint word at a power of `g`, and generated nodes (`guest-property`)
+
+- **What**: the guest counts and addresses in the exponent: a count `n` is the word `g^n`, and a slot is its power. What holds a hinted one is a range check and an equation, and a bit flipped or a random word tries neither, being almost never a small power of `g`. So the one-word check also sets the word to `g^k` (`k` up to 40, at the sizes the guest counts in, or up to `2^20`) and multiplies the honest word by `g`, by `g^2` or by their inverses (the harness's `power` and `scale`). And its witnesses were those of five nodes written out, so a sixth check draws the node (the harness's `node`): one to four children, each a leaf of one of four signers covering a leanSPHINCS signature, a leanXMSS signature, a blob or several of them, or a node over two leaves, under a node that covers claims of its own or none. Two words of one signer cover a claim twice, or put one blob under two children. The check changes up to 40 words of the node's witness, each held to the one-word check's rule, and holds every slot of the node's `da_pick` to the rule of 2 above.
+- **What it gives**: no word that the guest reads and leaves free, but `da_pick` among slots of one digest (2 above), which the five nodes written out do not show. A node that covers a claim twice has a stream the five never had, `dup_claims`. Of 300 generated nodes, about a quarter each had one child and four, a quarter covered a claim twice, a sixth held one blob under two of them, and a fifth had a child that is a node.
+- **The faults**: two in the guest, each restored. The bound of `da_pick` dropped (`assert log(da_pick) < log(n_children_g * GEN)` made `assert_gpow(da_pick)`): a slot past the node's digests then reads the next buffer's cells, zeros among them, which is the digest of a leaf with no blob. The one-word check fails on the two leaves of a signature, by the new change alone:
+
+  ```
+  ✗ a changed hint is refused, of 24 streams failed after 281 tests and 2 shrinks.
+
+      forAll 23
+      forAll 0
+      forAll 0
+      forAll GuestProperty.Change.power 2
+      stream da_pick
+      the slot of the published DA digest is one of the node's
+  ```
+
+  And the line that makes a node with a blob publish its own digest dropped (`assert (da_pick + n_children_g) * (n_direct_da_g + 1) == 0`): the five nodes written out pass at 3,000 changes each, none having a blob and a child, and the generated nodes fail at the second node:
+
+  ```
+  ✗ a changed hint is refused on a node of one to four children failed after 2 tests and 15 shrinks.
+
+      forAll { own := "1sb", children := ["1sb"] }
+      forAll [(0, 0, 0, GuestProperty.Change.flip 0)]
+      stream meta
+      each slot of da_pick
+      the slot of the published DA digest is free among those of one digest, and only there
+  ```
+
+  A third change of the guest was tried and is no fault for this check: with the product that makes the hinted `zc_tau_max` one of the tables' sizes dropped (`assert zc_is_a_tau == 0`), the word times `g` is still refused, at a later equation of `verify_tables`.
+- **Is it a bug?** No. `da_pick` free among equal digests publishes one statement, and the `fuzzing` branch lists the word (2 above).
+
 ## What agreed, and at how many cases
 
 No disagreement, at these counts on `b55aa8f1cd` (2026-12-11, x86-64 with AVX-512). Before the rebase the checks ran at counts of this order, up to 10,000 zkDSL programs (2026-11-17 and 2026-11-18).
@@ -392,13 +424,14 @@ On `2c98533032` after the changes above (2026-12-15, the same machine), all eigh
 
 On `9c35d83920` with the suite ported (2026-12-23, the same machine), all eight drivers passed at their default counts three times, and a longer run passed at: `lean-property` 1,000; `rust-property` 1,000 per check; `kernel-property` 1,000; `scheme-property` 100 each, five times, on keys of 8 to 4,096 leaves; `da-property` 40 (11 commitments); `zkdsl-property` 500 programs and 101 verifier cases; `MADHOUSE=1 agg-property` 200 sequences; and `guest-property` 2,000 per kind and check.
 
-The checks added on `9c35d83920` (above) passed at their default counts, the same day and machine, and at: the leanXMSS state machine, 300 random sequences; the front end against the compiler, 200,000 programs. The shapes are 1,775 at any count.
+The checks added on `9c35d83920` (above) passed at their default counts, the same day and machine, and at: the leanXMSS state machine, 300 random sequences; the front end against the compiler, 200,000 programs. The shapes are 1,775 at any count. With a word also changed to and by a power of `g`, `guest-property` passed at 9,000 changes of each check on the five nodes written out, and on 300 generated nodes of up to 40 changed words each.
 
 ## What is not covered
 
 - A direct differential of `pcs` and `keccak_gkr` at unusual depths and batches (4 above).
 - The `x4` arm: it needs AVX2 without AVX-512, and this machine compiles the AVX-512 arms. The alternate build of 2026-12-15 exercised its `p8-avx2` path, and `kernel-property`'s first check pins the default arms so a run on another CPU says so. The kernel harness itself needs AVX-512: it names `x8`, so it is built from inside the repository, where `.cargo/config.toml` asks for the native CPU.
 - A second prover. `zkdsl-property` compared two trees' proofs byte for byte; with one tree, a proof is checked by the two verifiers and by the words it publishes. The statement's own prover (`Spec/Prover`, `leanvm-prove`) is not set beside the Rust's on generated programs.
+- Two or three words changed at once on a generated node: those two checks run on the five nodes written out. Nor a node of more than four children, or deeper than a node over a node over two leaves.
 - A shape off in two positions at once: the list varies one position of a legal call at a time, with a few overlaps written by hand. Nor a `mul_range` that never reaches its stop: those five shapes are compiled in a function `main` does not call.
 - The front end against the compiler on a program whose changes move an address or a line: its verdict is compared, its runs are not (above). Nor is the bytecode set beside the expansion instruction by instruction, which is the certificate checker's work; the two are run, and their verdicts compared.
 - The certificate checker, which ties a function's bytecode to its core IR (`LeanVM/Guest/Check.lean`, `checkWin`). Its soundness is a theorem for any data (`CheckSound.lean`), and no property runs it on a generated program or on a pair changed in one place. It is written for the kernel, `noncomputable` on recursors, so no driver can call it: a check is a module that `lake exe guest-cert` writes and the kernel decides. And `guest-cert` alone makes a certificate, from the guest's generated data and by the guest's function names, under a `main` of its own, so a driver can neither import it nor hand it another program.
