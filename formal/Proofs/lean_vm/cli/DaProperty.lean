@@ -22,7 +22,10 @@ encodes and commits to blobs this driver generates (lean-hedgehog), and then
   with the commitment, the cell, the path, the indices or the number of blobs altered, the two
   verdicts are the same. The statement defines the commitment and no opening, so the climb is
   written here (`climb`) over the statement's hash of a cell, of a pair of nodes and of the row
-  count (`keccakOver`, `cellBytes`, `digestBytes`, `countDigest`), as `commitCells` hashes them.
+  count (`keccakOver`, `cellBytes`, `digestBytes`, `countDigest`), as `commitCells` hashes them;
+* **a zero cell is refused at a padding row's index**: an all-zero blob's row is a padding row's,
+  so its cell and path climb to the commitment from any row, and `verify_cell` must refuse the
+  rows from the number of blobs on by its bound alone.
 
     cargo build --release --manifest-path scripts/da-property/Cargo.toml
     lake build da-property
@@ -207,18 +210,22 @@ def climb (node : Digest256) (position : Nat) (path : List Digest256) : Digest25
     (keccakOver keccakF1600 (if position % 2 == 0 then digestBytes node ++ digestBytes sibling
       else digestBytes sibling ++ digestBytes node), position / 2)) (node, position)).1
 
-/-- The verdict on an opening: the cell's digest climbs the path, in its blob's tree and then in
-the tree over the blob roots, to the node the commitment hashes with the row count (`commitCells`).
-With the crate's refusals of what the types leave out: more blobs than `maxRows`, a blob or a
-column out of range, a cell or a path of another length. -/
-def verdict (root : ByteArray) (count blob column : Nat) (cell path : ByteArray) : Bool :=
-  if h : count ≤ maxRows ∧ blob < count ∧ column < 128 ∧ root.size = 32 ∧ cell.size = 2048
-      ∧ path.size = 384 then
+/-- Whether the cell's digest climbs the path from `position`, in its blob's tree and then in the
+tree over the blob roots, to the node the commitment hashes with the row count (`commitCells`). A
+root, a cell or a path of another length does not. -/
+def climbs (root : ByteArray) (count position : Nat) (cell path : ByteArray) : Bool :=
+  if root.size = 32 ∧ cell.size = 2048 ∧ path.size = 384 then
     let symbols := symbolsOf cell
     let leaf := keccakOver keccakF1600 (cellBytes fun s ↦ symbols[s.val]!)
-    let top := climb leaf (cellPosition (r := count) ⟨blob, h.2.1⟩ ⟨column, h.2.2.1⟩).val
-      ((List.range 12).map fun k ↦ digestOf path (32 * k))
+    let top := climb leaf position ((List.range 12).map fun k ↦ digestOf path (32 * k))
     keccakOver keccakF1600 (digestBytes top ++ digestBytes (countDigest count)) == digestOf root
+  else false
+
+/-- The verdict on an opening: the cell climbs from its position. With the crate's refusals of
+what the types leave out: more blobs than `maxRows`, a blob or a column out of range. -/
+def verdict (root : ByteArray) (count blob column : Nat) (cell path : ByteArray) : Bool :=
+  if h : count ≤ maxRows ∧ blob < count ∧ column < 128 then
+    climbs root count (cellPosition (r := count) ⟨blob, h.2.1⟩ ⟨column, h.2.2⟩).val cell path
   else false
 
 /-- A cell's opening verifies by both, and altered the two verdicts are the same. -/
@@ -264,6 +271,31 @@ def openings (rust : Driver) : Property IO := propertyM do
     classify "altered opening refused" !alteredVerdict
     (← ask root count blob column cell path) === toString alteredVerdict
 
+/-- A cell of an all-zero blob, opened at every row's index. A padding row is the zero codeword
+too, so the cell and its path climb to the commitment at a padding row's index as at a blob's, and
+there the bound on the blob's index alone refuses the opening. -/
+def paddingRows (rust : Driver) : Property IO := propertyM do
+  let seed ← forAll genLane
+  let count ← forAll (Gen.nat (.constant 1 31))
+  let blob ← forAll (Gen.nat (.constant 0 (count - 1)))
+  let column ← forAll (Gen.nat (.constant 0 127))
+  let index ← forAll (Gen.frequency
+    [(1, Gen.nat (.constant 0 31)), (1, Gen.element [count, 31])])
+  pure do
+    cover 30 "a padding row's index" (count ≤ index)
+    classify "the first padding row's index" (index == count)
+    classify "the last row's index" (index == 31)
+    classify "a blob's index" (index < count)
+    let root := unhex (← rust.ask ["build", toString seed.toNat, "0", toString count])
+    let opening ← rust.ask ["cell", toString blob, toString column]
+    let (cell, path) := match opening.splitOn " " with
+      | [cell, path] => (unhex cell, unhex path)
+      | _ => (ByteArray.empty, ByteArray.empty)
+    ensure (climbs root count (128 * index + column) cell path)
+      "the zero cell does not climb from that row"
+    (← rust.ask ["verify", hex root, toString count, toString index, toString column, hex cell,
+      hex path]) === toString (decide (index < count))
+
 end DaProperty
 
 /-- The driver: the Rust binary's path may be given, and after it the number of cases of each (a
@@ -281,6 +313,8 @@ def main (args : List String) : IO UInt32 := do
     ("the commitment is the statement's",
       (DaProperty.commitments rust dir).withTests (count / 4 + 1)),
     ("an opening's verdict is its path's climb, altered or not",
-      (DaProperty.openings rust).withTests count)] (select := select)
+      (DaProperty.openings rust).withTests count),
+    ("a zero cell is refused at a padding row's index",
+      ((DaProperty.paddingRows rust).withTests count).withCoverFrom 20)] (select := select)
   IO.FS.removeDirAll dir
   return if ok then 0 else 1
