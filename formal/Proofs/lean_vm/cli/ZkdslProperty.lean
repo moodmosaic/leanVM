@@ -1,28 +1,26 @@
 import Hedgehog
-import Statement.Field
-import Statement.Keccak
-import Statement.LeanIsa
+import Fast.FieldCopy
 
 /-!
-# The zkDSL compiler and the provers on generated programs
+# The zkDSL compiler and the prover on generated programs
 
 A generated zkDSL program computes two words from literals by field arithmetic, through helper
 functions, inlined functions, unrolled loops, runtime loops over a heap buffer, branches and
 assertions, and publishes them. While it writes the program this driver computes the same two words
-with the Lean field (`Statement/Field.lean`), which the theorems are about. Then the Rust
-(`scripts/zkdsl-property`, `leanvm-zkdsl-property`: `zkdsl_compiler::parse` and `compile`, and
-`cpu::execute`, `prove` and `verify` of either prover tree) must
+with the Lean field (`Spec/Field.lean`), which the theorems are about. Then the Rust
+(`scripts/zkdsl-property`, `leanvm-zkdsl-property`: `zkdsl_compiler::parse` and `compile`, and the
+prover's `cpu::execute`, `prove` and `verify`) must
 
-* execute the program on those two words as its public input, in both trees;
+* execute the program on those two words as its public input;
 * refuse to execute it on any other public input, since a published word is an assertion;
-* prove it and verify the proof, in both trees, and the two proofs must be the same bytes.
+* prove it and verify the proof.
 
 A fifth as many programs are also proved and given to the two verifiers, the statement's compiled
 (`lake exe leanvm-verify`) and the Rust (`scripts/rust-verifier-cli`): both must accept the proof,
 and on the proof, the public input or the bytecode altered they must give the same verdict.
 
 A program the compiler mistranslates, or constant arithmetic the compiler folds wrongly, or an
-instruction a prover executes wrongly, publishes other words than the Lean ones and fails the first;
+instruction the prover executes wrongly, publishes other words than the Lean ones and fails the first;
 a published word that is not enforced fails the second. A failure is shrunk to a small program
 (lean-hedgehog), printed with the words expected.
 
@@ -581,8 +579,8 @@ def genProgram : Gen Program := genProgramThat false
 
 /-! ## The property -/
 
-/-- The program runs on the words the Lean field gives it, on no others, and both trees prove it
-with the same bytes. -/
+/-- The program runs on the words the Lean field gives it, on no others, and the prover proves
+it. -/
 def compiles (rust : Driver) (dir : System.FilePath) : Property IO := propertyM do
   let program ← forAllWith (fun p ↦
     s!"{p.source}\n# publishes {literal p.published.1}, {literal p.published.2}") genProgram
@@ -608,11 +606,9 @@ def compiles (rust : Driver) (dir : System.FilePath) : Property IO := propertyM 
     classify "first public word tampered" !second
     let input := limbs x ++ limbs y
     let other := if second then limbs x ++ limbs (y + word wrong) else limbs (x + word wrong) ++ limbs y
-    for tree in ["s", "x"] do
-      annotate s!"tree {tree}"
-      (← rust.ask (["exec", tree, path] ++ input ++ witnessWords program.witness)) === "ok"
-      let refused ← rust.ask (["exec", tree, path] ++ other ++ witnessWords program.witness)
-      ensure (refused.startsWith "execute-error") s!"another public input: {refused}"
+    (← rust.ask (["exec", path] ++ input ++ witnessWords program.witness)) === "ok"
+    let refused ← rust.ask (["exec", path] ++ other ++ witnessWords program.witness)
+    ensure (refused.startsWith "execute-error") s!"another public input: {refused}"
     -- A hinted value the prover gives wrongly is refused: the entry is the program's own.
     match program.witness with
     | (name, entries) :: _ =>
@@ -623,18 +619,15 @@ def compiles (rust : Driver) (dir : System.FilePath) : Property IO := propertyM 
           let values := (value + word wrong) :: rest
           let tampered := program.witness.map fun (n, es) =>
             if n == name then (n, values :: es.tail) else (n, es)
-          let refused ← rust.ask (["exec", "s", path] ++ input ++ witnessWords tampered)
+          let refused ← rust.ask (["exec", path] ++ input ++ witnessWords tampered)
           ensure (refused.startsWith "execute-error") s!"a wrong witness: {refused}"
         | [] => pure ()
       | [] => pure ()
     | [] => pure ()
-    let stable ← rust.ask (["prove", "s", path] ++ input ++ witnessWords program.witness)
-    let experimental ← rust.ask (["prove", "x", path] ++ input ++ witnessWords program.witness)
-    ensure (stable.startsWith "ok ") s!"the stable prover: {stable}"
-    experimental === stable
+    let proved ← rust.ask (["prove", path] ++ input ++ witnessWords program.witness)
+    ensure (proved.startsWith "ok ") s!"the prover: {proved}"
 
-/-- A program with a statement that cannot hold is refused by both trees, on the words it would
-publish. -/
+/-- A program with a statement that cannot hold is refused, on the words it would publish. -/
 def refuses (rust : Driver) (dir : System.FilePath) : Property IO := propertyM do
   let program ← forAllWith (fun p ↦ s!"{p.source}\n# witness {
     p.witness.map fun (name, entries) ↦ (name, entries.map (List.map literal))}")
@@ -646,11 +639,10 @@ def refuses (rust : Driver) (dir : System.FilePath) : Property IO := propertyM d
     classify "hint witness" (!program.witness.isEmpty)
     classify "hash in the refusing program" (has "keccak")
     let (x, y) := program.published
-    for tree in ["s", "x"] do
-      let outcome ← rust.ask (["exec", tree, path] ++ limbs x ++ limbs y ++ witnessWords program.witness)
-      annotate s!"tree {tree}: {outcome}"
-      ensure (outcome.startsWith "execute-error" || outcome.startsWith "panic")
-        "a statement that cannot hold was executed"
+    let outcome ← rust.ask (["exec", path] ++ limbs x ++ limbs y ++ witnessWords program.witness)
+    annotate outcome
+    ensure (outcome.startsWith "execute-error" || outcome.startsWith "panic")
+      "a statement that cannot hold was executed"
 
 /-! ## The two verifiers on the proofs of generated programs -/
 
@@ -705,9 +697,9 @@ def verifiers (rust verifier : Driver) (dir : System.FilePath) : Property IO := 
     evalIO (IO.FS.writeFile (file "verified.py") program.source)
     let (x, y) := program.published
     let exported ← rust.ask
-      (["export", "s", file "verified.py"] ++ limbs x ++ limbs y ++ [dir.toString]
+      (["export", file "verified.py"] ++ limbs x ++ limbs y ++ [dir.toString]
         ++ witnessWords program.witness)
-    ensure (exported.startsWith "ok ") s!"the stable prover: {exported}"
+    ensure (exported.startsWith "ok ") s!"the prover: {exported}"
     let honest := [file "bytecode.bin", file "public_input.bin", file "proof.bin"]
     (← verifier.ask honest) === "accept"
     ensure (← evalIO (leanAccepts (file "bytecode.bin") (file "public_input.bin") (file "proof.bin")))
@@ -740,7 +732,7 @@ def main (args : List String) : IO UInt32 := do
   let dir ← IO.FS.createTempDir
   let cases (p : Property IO) : Property IO := (args[1]?.bind String.toNat?).elim p p.withTests
   let select ← Selection.fromEnv
-  let ok ← checkGroup "the zkDSL compiler and the provers on generated programs"
+  let ok ← checkGroup "the zkDSL compiler and the prover on generated programs"
     [("a program publishes what the Lean field computes",
       (cases (ZkdslProperty.compiles rust dir)).withCoverFrom 50),
      ("a statement that cannot hold is refused", cases (ZkdslProperty.refuses rust dir)),
