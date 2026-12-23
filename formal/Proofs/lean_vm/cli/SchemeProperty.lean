@@ -1,7 +1,5 @@
 import Hedgehog
-import Statement.LeanSphincs
-import Statement.LeanXmss
-import Statement.Fast.Keccak
+import Common.Fast.Schemes
 import Common.KnownAnswers
 import LeanVM.Cli.Common
 
@@ -13,13 +11,14 @@ generates the inputs (lean-hedgehog): keys, messages, and signatures altered a f
 in the regions a signature is made of. The Rust (`scripts/scheme-property`,
 `leanvm-scheme-property`: `lean_sphincs` and `lean_xmss`) signs, and then
 
-* a signature the Rust made verifies, by the Rust and by the statement's `verifyWithKeccak`;
+* a signature the Rust made verifies, by the Rust and by the statement's `verify`;
 * on an altered key, message or signature the two verdicts are the same: a signature the Rust
   accepts and the statement refuses would be a forgery the theorems do not cover.
 
 The leanXMSS key of the specification hashes all `2^32` one-time keys, so the key here is pruned
-(`LeanXmssExpandedSecretKey::pruned`) to twelve leaf indices, under two of the nodes the signer
-stores, drawn anew at each run. The verifier is the same for a pruned key.
+(`LeanXmssExpandedSecretKey::pruned`) at a height `b` of at most 12, drawn anew at each run: its
+leaf indices are `0` to `2^b - 1`, under one node the signer stores or under several. The verifier
+is the same for a pruned key.
 
     cargo build --release --manifest-path scripts/scheme-property/Cargo.toml
     lake build scheme-property
@@ -76,14 +75,14 @@ length than its own is refused. -/
 def sphincsVerdict (key message signature : List ℕ) : Bool :=
   match Sphincs.PublicKey.ofBytes? (byteList key), Message.ofBytes? (byteList message),
       Sphincs.Signature.ofBytes? (byteList signature) with
-  | some key, some message, some signature => Sphincs.verifyWithKeccak key message signature
+  | some key, some message, some signature => Sphincs.verify key message signature
   | _, _, _ => false
 
 /-- The statement's leanXMSS verdict on bytes. -/
 def xmssVerdict (key message signature : List ℕ) : Bool :=
   match LeanXmss.PublicKey.ofBytes? (byteList key), Message.ofBytes? (byteList message),
       LeanXmss.Signature.ofBytes? (byteList signature) with
-  | some key, some message, some signature => LeanXmss.verifyWithKeccak key message signature
+  | some key, some message, some signature => LeanXmss.verify key message signature
   | _, _, _ => false
 
 /-! ## Generators -/
@@ -172,20 +171,20 @@ def sphincsVerdicts (rust : Driver) : Property IO := propertyM do
 
 /-! ## leanXMSS -/
 
-/-- The leaf indices of the key: twelve, six on each side of a multiple of `2^10`, so under two of
-the nodes the signer stores. -/
+/-- The leaf indices of the key pruned at `height`: `0` to `2^height - 1`. The signer stores the
+nodes at level `10`, so a key pruned above it has leaves under several of them. -/
 structure Leaves where
-  first : ℕ
+  height : ℕ
   deriving Repr
 
-def Leaves.last (leaves : Leaves) : ℕ := leaves.first + 11
+def Leaves.last (leaves : Leaves) : ℕ := 2 ^ leaves.height - 1
 
-/-- Leaf indices anywhere in the tree of `2^32`. -/
+/-- A height up to the level the signer stores, or above it, as often. -/
 def genLeaves : Gen Leaves :=
-  (fun node ↦ ⟨2 ^ 10 * node - 6⟩) <$> Gen.nat (.constant 1 (2 ^ 22 - 1))
+  Leaves.mk <$> Gen.frequency [(1, Gen.nat (.constant 0 10)), (1, Gen.nat (.constant 11 12))]
 
 /-- A leaf index of the key. -/
-def genLeaf (leaves : Leaves) : Gen ℕ := Gen.nat (.constant leaves.first leaves.last)
+def genLeaf (leaves : Leaves) : Gen ℕ := Gen.nat (.constant 0 leaves.last)
 
 /-- A signature the Rust makes verifies, by the Rust and by the statement, and is the same when it
 is asked again. -/
@@ -193,9 +192,9 @@ def xmssSigns (rust : Driver) (key : String) (leaves : Leaves) : Property IO := 
   let message ← forAllWith hex genMessage
   let leaf ← forAll (genLeaf leaves)
   pure do
-    classify "leaf below the node boundary" (leaf < leaves.first + 6)
-    classify "leaf at or above the node boundary" (leaves.first + 6 ≤ leaf)
-    classify "first leaf of the pruned range" (leaf == leaves.first)
+    classify "leaf under the first stored node" (leaf < 2 ^ 10)
+    classify "leaf under a later stored node" (2 ^ 10 ≤ leaf)
+    classify "first leaf of the pruned range" (leaf == 0)
     classify "last leaf of the pruned range" (leaf == Leaves.last leaves)
     let signature ← rust.ask ["xsign", hex message, toString leaf]
     (← rust.ask ["xverify", key, hex message, signature]) === "true"
@@ -213,8 +212,8 @@ def xmssVerdicts (rust : Driver) (key : String) (leaves : Leaves) : Property IO 
     classify "key altered" (touched .key)
     classify "message altered" (touched .message)
     cover 20 "signature altered" (touched .signature)
-    classify "leaf below the node boundary" (leaf < leaves.first + 6)
-    classify "leaf at or above the node boundary" (leaves.first + 6 ≤ leaf)
+    classify "leaf under the first stored node" (leaf < 2 ^ 10)
+    classify "leaf under a later stored node" (2 ^ 10 ≤ leaf)
     let signature :=
       alter alterations .signature (unhex (← rust.ask ["xsign", hex message, toString leaf]))
     let key := alter alterations .key (unhex key)
@@ -233,9 +232,8 @@ def main (args : List String) : IO UInt32 := do
   let count := (args[1]?.bind String.toNat?).getD 20
   let seed ← Gen.sample SchemeProperty.gen32
   let leaves ← Gen.sample SchemeProperty.genLeaves
-  let key ← rust.send
-    ["xkeygen", SchemeProperty.hex seed, toString leaves.first, toString leaves.last]
-  IO.println s!"leanXMSS key seed {SchemeProperty.hex seed}, leaves {leaves.first} to {leaves.last}"
+  let key ← rust.send ["xkeygen", SchemeProperty.hex seed, toString leaves.height]
+  IO.println s!"leanXMSS key seed {SchemeProperty.hex seed}, leaves 0 to {leaves.last}"
   let select ← Selection.fromEnv
   let ok ← checkGroup "the signature schemes, the Rust and the statement's" [
     ("leanSPHINCS signs what verifies", (SchemeProperty.sphincsSigns rust).withTests count),

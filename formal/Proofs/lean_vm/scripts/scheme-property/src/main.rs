@@ -7,8 +7,8 @@
 //!     skeygen SEED             leanSPHINCS: the public key
 //!     ssign SEED MESSAGE       the signature
 //!     sverify KEY MESSAGE SIG  `true` or `false`
-//!     xkeygen SEED FIRST LAST  leanXMSS: the public key of the key pruned to the leaf indices
-//!                              FIRST to LAST; the expanded secret key is kept
+//!     xkeygen SEED B           leanXMSS: the public key of the key pruned at B, its leaf indices
+//!                              0 to 2^B - 1; the expanded secret key is kept
 //!     xsign MESSAGE LEAF       the signature at a leaf, with the kept key
 //!     xverify KEY MESSAGE SIG  `true` or `false`
 //!
@@ -44,10 +44,9 @@ fn run(key: &mut Option<lean_xmss::LeanXmssExpandedSecretKey>, line: &[&str]) ->
             let signature = lean_sphincs::LeanSphincsSignature::from_bytes(&fixed(signature)?);
             lean_sphincs::verify(&public, &fixed(message)?, &signature).to_string()
         }
-        ["xkeygen", seed, first, last] => {
-            let leaf = |s: &str| s.parse::<lean_xmss::LeafIndex>().map_err(|_| "not a leaf");
-            let secret = lean_xmss::LeanXmssExpandedSecretKey::pruned(&fixed(seed)?, leaf(first)?..=leaf(last)?)
-                .ok_or("an empty range")?;
+        ["xkeygen", seed, b] => {
+            let b = b.parse().map_err(|_| "not a height")?;
+            let secret = lean_xmss::LeanXmssExpandedSecretKey::pruned(&fixed(seed)?, b).ok_or("a height above 32")?;
             let public = secret.public_key();
             *key = Some(secret);
             hex(&public.to_bytes())
