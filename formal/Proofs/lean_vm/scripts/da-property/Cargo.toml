@@ -1,8 +1,8 @@
 # LeanDA (`crates/lean_da`) on a line protocol, so that `lake exe da-property`
 # (cli/DaProperty.lean) can check its codewords, commitments and cell openings against the
-# statement's (`Statement/LeanDa.lean`) on generated blobs.
+# statement's (`Spec/Schemes/LeanDa.lean`) on generated blobs.
 #
-# leanVM is this repository (`../../../..`); `Cargo.lock` is its.
+# leanVM is this repository (`../../../../..`); `Cargo.lock` is its.
 [package]
 name = "leanvm-da-property"
 version = "0.0.0"
@@ -13,7 +13,7 @@ publish = false
 [workspace]
 
 [dependencies]
-lean_da = { path = "../../../../crates/lean_da" }
+lean_da = { path = "../../../../../crates/lean_da" }
 
 [profile.release]
 codegen-units = 1

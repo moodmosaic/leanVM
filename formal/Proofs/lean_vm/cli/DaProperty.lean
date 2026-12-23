@@ -1,5 +1,10 @@
 import Hedgehog
-import Statement.LeanDa
+import Common.Fast.Arith
+import Fast.Copy
+import Spec.Schemes.LeanDa
+
+-- The statement's LeanDA, compiled with the fast forms.
+fast_copy_modules Spec
 
 /-!
 # LeanDA, the Rust against the statement's, on generated blobs
@@ -7,15 +12,17 @@ import Statement.LeanDa
 The Rust (`scripts/da-property`, `leanvm-da-property`: `lean_da::BlobMatrix` and `verify_cell`)
 encodes and commits to blobs this driver generates (lean-hedgehog), and then
 
-* **a codeword is a codeword**: it starts with the payload (`encodeRow` is systematic), and it is
-  orthogonal to the dual codeword `L(x) = ∏_j (1 + z^(2^j) Ŵ_j(x))` of a generated challenge `z`
-  (`dualCodewordAt`, `membershipCheck`), which only the values of a polynomial of degree below
-  `2^13` are for more than a few `z`. The normalized subspace polynomials `Ŵ_j` are computed here
-  from their recurrence, `W_0 = x`, `W_(j+1) = W_j (W_j + W_j(e_j))`, `Ŵ_j = W_j / W_j(e_j)`;
+* **a codeword is a codeword**: it starts with the payload (the statement's code is systematic),
+  and it is orthogonal to the dual codeword `L(x) = ∏_j (1 + z^(2^j) Ŵ_j(x))` of a generated
+  challenge `z` (`dualCodewordAt`, `innerProduct`), which only the values of a polynomial of degree
+  below `2^13` are for more than a few `z`. The normalized subspace polynomials `Ŵ_j` are computed
+  here from their recurrence, `W_0 = x`, `W_(j+1) = W_j (W_j + W_j(e_j))`, `Ŵ_j = W_j / W_j(e_j)`;
 * **the commitment is the statement's** (`commitCells` over Keccak-f[1600]) of the Rust's rows;
-* **a cell's opening verifies**, by `verify_cell` and by the statement's `verifyCellWith`; and with
-  the commitment, the cell, the path, the indices or the number of blobs altered, the two verdicts
-  are the same.
+* **a cell's opening verifies**, by `verify_cell` and by the path's climb to the commitment; and
+  with the commitment, the cell, the path, the indices or the number of blobs altered, the two
+  verdicts are the same. The statement defines the commitment and no opening, so the climb is
+  written here (`climb`) over the statement's hash of a cell, of a pair of nodes and of the row
+  count (`keccakOver`, `cellBytes`, `digestBytes`, `countDigest`), as `commitCells` hashes them.
 
     cargo build --release --manifest-path scripts/da-property/Cargo.toml
     lake build da-property
@@ -192,16 +199,26 @@ def genAlteration : Gen Alteration := do
     .blobs <$> Gen.nat (.constant 0 40), .blob <$> Gen.nat (.constant 0 40),
     .column <$> Gen.choice [Gen.nat (.constant 0 127), Gen.nat (.constant 128 300)]]
 
-/-- The statement's verdict on an opening, with the crate's refusals of what the statement's types
-leave out: more blobs than `maxRows`, a blob or a column out of range, a cell or a path of another
-length. -/
+/-- The node a path climbs to from the leaf `node` at `position`, from the leaves up: a node at an
+even position is hashed before its sibling, one at an odd position after it, as `merkleRoot` pairs
+neighbours. -/
+def climb (node : Digest256) (position : Nat) (path : List Digest256) : Digest256 :=
+  (path.foldl (fun (node, position) sibling ↦
+    (keccakOver keccakF1600 (if position % 2 == 0 then digestBytes node ++ digestBytes sibling
+      else digestBytes sibling ++ digestBytes node), position / 2)) (node, position)).1
+
+/-- The verdict on an opening: the cell's digest climbs the path, in its blob's tree and then in
+the tree over the blob roots, to the node the commitment hashes with the row count (`commitCells`).
+With the crate's refusals of what the types leave out: more blobs than `maxRows`, a blob or a
+column out of range, a cell or a path of another length. -/
 def verdict (root : ByteArray) (count blob column : Nat) (cell path : ByteArray) : Bool :=
   if h : count ≤ maxRows ∧ blob < count ∧ column < 128 ∧ root.size = 32 ∧ cell.size = 2048
       ∧ path.size = 384 then
     let symbols := symbolsOf cell
-    Id.run (verifyCellWith (fun s ↦ pure (keccakF1600 s)) count (digestOf root)
-      (cellPosition ⟨blob, h.2.1⟩ ⟨column, h.2.2.1⟩) (fun s ↦ symbols[s.val]!)
-      ⟨(List.range 12).map fun k ↦ digestOf path (32 * k)⟩)
+    let leaf := keccakOver keccakF1600 (cellBytes fun s ↦ symbols[s.val]!)
+    let top := climb leaf (cellPosition (r := count) ⟨blob, h.2.1⟩ ⟨column, h.2.2.1⟩).val
+      ((List.range 12).map fun k ↦ digestOf path (32 * k))
+    keccakOver keccakF1600 (digestBytes top ++ digestBytes (countDigest count)) == digestOf root
   else false
 
 /-- A cell's opening verifies by both, and altered the two verdicts are the same. -/
@@ -231,7 +248,7 @@ def openings (rust : Driver) : Property IO := propertyM do
       rust.ask ["verify", hex root, toString count, toString blob, toString column, hex cell,
         hex path]
     (← ask root count blob column cell path) === "true"
-    ensure (verdict root count blob column cell path) "the statement refuses the Rust's opening"
+    ensure (verdict root count blob column cell path) "the Rust's opening does not climb to the root"
     let (root, count, blob, column, cell, path) := alterations.foldl
       (fun (root, count, blob, column, cell, path) alteration ↦
         match alteration with
@@ -263,7 +280,7 @@ def main (args : List String) : IO UInt32 := do
       ((DaProperty.codewords rust tables dir).withTests count).withCoverFrom 20),
     ("the commitment is the statement's",
       (DaProperty.commitments rust dir).withTests (count / 4 + 1)),
-    ("an opening's verdict is the statement's, altered or not",
+    ("an opening's verdict is its path's climb, altered or not",
       (DaProperty.openings rust).withTests count)] (select := select)
   IO.FS.removeDirAll dir
   return if ok then 0 else 1
