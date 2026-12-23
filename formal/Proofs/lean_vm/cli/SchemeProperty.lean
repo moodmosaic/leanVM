@@ -183,8 +183,12 @@ def Leaves.last (leaves : Leaves) : ℕ := 2 ^ leaves.height - 1
 def genLeaves : Gen Leaves :=
   Leaves.mk <$> Gen.frequency [(1, Gen.nat (.constant 0 10)), (1, Gen.nat (.constant 11 12))]
 
-/-- A leaf index of the key. -/
-def genLeaf (leaves : Leaves) : Gen ℕ := Gen.nat (.constant 0 leaves.last)
+/-- A leaf index of the key: any of them, or as often one at an edge, the range's two ends and the
+two leaves either side of the first stored node's last. -/
+def genLeaf (leaves : Leaves) : Gen ℕ :=
+  Gen.frequency
+    [(1, Gen.nat (.constant 0 leaves.last)),
+     (1, Gen.element ([0, leaves.last, 2 ^ 10 - 1, 2 ^ 10].filter (· ≤ leaves.last)))]
 
 /-- A signature the Rust makes verifies, by the Rust and by the statement, and is the same when it
 is asked again. -/
