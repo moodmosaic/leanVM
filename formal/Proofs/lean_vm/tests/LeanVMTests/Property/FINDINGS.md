@@ -7,7 +7,7 @@ The tests are the Lean files of this directory (Lean alone, run by `lake exe lea
 | driver | harness | what it compares |
 | --- | --- | --- |
 | `lake exe rust-property` | `scripts/rust-property` | fields, multilinear helpers, Keccak, the streamed hasher, the prover's sponge |
-| `lake exe zkdsl-property` | `scripts/zkdsl-property`, `scripts/rust-verifier-cli` | the zkDSL compiler and the prover on generated programs; the Lean and the Rust verifier on their proofs |
+| `lake exe zkdsl-property` | `scripts/zkdsl-property`, `scripts/rust-verifier-cli` | the zkDSL compiler and the prover on generated programs; the Lean and the Rust verifier on their proofs; the compiler and the front end in Lean on programs changed in a place or two |
 | `lake exe scheme-property` | `scripts/scheme-property` | leanSPHINCS and leanXMSS, the Rust against the statement's, the leanXMSS key pruned at a height of at most 12; leanXMSS keys built, saved and loaded from their cache (a state machine) |
 | `lake exe da-property` | `scripts/da-property` | LeanDA's codewords and commitments against the statement's, a cell's opening against its path's climb to the statement's commitment, and a zero cell at a padding row's index |
 | `lake exe agg-property` | `scripts/agg-property` | the aggregation through the public API: which claims a proof verifies for, bad children, altered signatures |
@@ -185,6 +185,48 @@ Each check below was run against a fault seeded in the Rust and then removed. Th
   ```
 - **Is it a bug?** No: every changed load was refused, and every loaded key signed as its built one.
 
+### The front end in Lean against the compiler (`zkdsl-property`)
+
+- **What**: `99ee34df69` made the front end (`LeanVM/Guest/Expand.lean`) follow nine rules of the compiler it had not followed, found by reading, and `ExpandDrift.lean` pins six of them on fixed programs. This check sets the two side by side on generated ones: a program of the driver's as generated, or with one change or two. A change puts a number at a bound, replaces a name or an operator by another, removes a line, says it again or moves it, makes a function `@inline`, or adds the lines of a rule by which the compiler refuses a program, or of one just inside it (105 of them), in `main` or in a block of it. The harness's `front` gives the compiler's verdict and the syntax tree as `Debug` prints it, which the driver reads into `Source.Program`; `Expand.expandProgram` must expand the tree exactly when the compiler compiles the program. A source the parser refuses has no tree, and is counted. Compiled, `cpu::execute` on the bytecode and `Interp.run` on the expansion must both hold or both fail, on the program's public input and on another first word. At the default count, 2,000 programs, about 43% compile on both sides, 45% are refused by both and 12% do not parse.
+- **Which runs are compared**: those of a program whose changes moved no address and no line. The expansion fixes no layout, so a program that reaches a cell by another's address means nothing in it; and the interpreter gives a cell read before its write the word written later, where the Rust runner has read it as zero (`Fault::Conflict`). A run past the Rust runner's steps or cells, or one that read a cell nothing wrote (the prover refuses those, and the interpreter needs the word or does not), is counted and not compared. The interpreter checks an address only in a range check, so the driver fails its run when it touched a cell that is no g-power below `2^28`, as the Rust runner does (`Fault::WildPointer`).
+- **The faults**: three, each in the front end, each failing the check three times of three at the default count. With the base of `b ** 0` left out (`powExpr`), after 109, 321 and 107 programs, each shrunk to a name changed in the line that makes the public input's pointer:
+
+  ```
+  ✗ the front end in Lean and the compiler agree on a program failed after 109 tests and 20 shrinks.
+             p = TABLE ** 0
+      # another name, at line 52: p = GEN ** 0
+      the compiler: compile-panic line 52: unbound variable `TABLE`
+      the front end expands a program the compiler refuses
+  ```
+
+  With no cap on a range check's bound (`lowerAssertLt`), after 267, 199 and 150 programs, each shrunk to the rule's own line:
+
+  ```
+  ✗ the front end in Lean and the compiler agree on a program failed after 267 tests and 16 shrinks.
+             assert log(same(GEN ** 3)) < 1073741825
+      # the lines of a rule, at line 44:     assert log(same(GEN ** 3)) < 1073741825
+      the compiler: compile-panic line 44: range-check bound GEN ** 1073741825 exceeds 2^30 (the largest memory size)
+      the front end expands a program the compiler refuses
+  ```
+
+  With a power multiplying at the exponent's zero bits and not at its ones (`powExpr`), after 209, 633 and 47 programs, each an unchanged program whose runs differ:
+
+  ```
+  ✗ the front end in Lean and the compiler agree on a program failed after 209 tests and 11 shrinks.
+             v1 = same(2) ** 2
+             p[GEN] = v1
+      # unchanged
+      # publishes 0, 4
+      the compiler: ok
+      on the program's words, the bytecode: ZkdslProperty.Front.Outcome.holds
+      on the program's words, the expansion: ZkdslProperty.Front.Outcome.fails
+        "write-once conflict linking LeanVM.Guest.Interp.Node.mem 2 and LeanVM.Guest.Interp.Node.val 0 { path := [LeanVM.Guest.Core.Seg.s 2], tag := 3, idx := 0 }"
+      on the program's words the bytecode holds and the expansion does not
+  ```
+
+  The blocks keep the lines of each program that matter; the driver prints the whole source.
+- **Is it a bug?** Two refusals of the compiler's the front end does not make. The check counts each by name and does not fail on it, so that any other disagreement does. The first the front end's header says: a `HeapBuf` allocated after a call, whose hint the compiler moves before the call or refuses (`lower/hoist.rs`), 0.6% of the programs. The second it does not say: a `keccak` destination of one cell, which is rare here: the first one met was the 11,366th program of a run.
+
 ## What agreed, and at how many cases
 
 No disagreement, at these counts on `b55aa8f1cd` (2026-12-11, x86-64 with AVX-512). Before the rebase the checks ran at counts of this order, up to 10,000 zkDSL programs (2026-11-17 and 2026-11-18).
@@ -212,11 +254,14 @@ On `2c98533032` after the changes above (2026-12-15, the same machine), all eigh
 
 On `9c35d83920` with the suite ported (2026-12-23, the same machine), all eight drivers passed at their default counts three times, and a longer run passed at: `lean-property` 1,000; `rust-property` 1,000 per check; `kernel-property` 1,000; `scheme-property` 100 each, five times, on keys of 8 to 4,096 leaves; `da-property` 40 (11 commitments); `zkdsl-property` 500 programs and 101 verifier cases; `MADHOUSE=1 agg-property` 200 sequences; and `guest-property` 2,000 per kind and check.
 
+The checks added on `9c35d83920` (above) passed at their default counts, the same day and machine, and at: the leanXMSS state machine, 300 random sequences; the front end against the compiler, 200,000 programs.
+
 ## What is not covered
 
 - A direct differential of `pcs` and `keccak_gkr` at unusual depths and batches (4 above).
 - The `x4` arm: it needs AVX2 without AVX-512, and this machine compiles the AVX-512 arms. The alternate build of 2026-12-15 exercised its `p8-avx2` path, and `kernel-property`'s first check pins the default arms so a run on another CPU says so. The kernel harness itself needs AVX-512: it names `x8`, so it is built from inside the repository, where `.cargo/config.toml` asks for the native CPU.
 - A second prover. `zkdsl-property` compared two trees' proofs byte for byte; with one tree, a proof is checked by the two verifiers and by the words it publishes. The statement's own prover (`Spec/Prover`, `leanvm-prove`) is not set beside the Rust's on generated programs.
+- The front end against the compiler on a program whose changes move an address or a line: its verdict is compared, its runs are not (above). Nor is the bytecode set beside the expansion instruction by instruction, which is the certificate checker's work; the two are run, and their verdicts compared.
 - A grind of the deployed size: the sponge's state machine grinds up to 12 bits, on the thread pool from 10, and the deployed queries grind 17.
 - LeanDA's opening against a statement, which has none (above): the climb is the driver's.
 - A malicious prover. The drivers alter proofs, signatures and hints that an honest run produced; they do not forge transcript messages, edit the committed witness, or build a prover that skips `cpu::execute`. The `fuzzing` branch does.

@@ -1,5 +1,7 @@
 import Hedgehog
 import Fast.FieldCopy
+import LeanVM.Guest.Expand
+import LeanVM.Guest.Interp
 
 /-!
 # The zkDSL compiler and the prover on generated programs
@@ -19,15 +21,28 @@ A fifth as many programs are also proved and given to the two verifiers, the sta
 (`lake exe leanvm-verify`) and the Rust (`scripts/rust-verifier-cli`): both must accept the proof,
 and on the proof, the public input or the bytecode altered they must give the same verdict.
 
+Twenty times as many programs go to the front end in Lean too (`LeanVM/Guest/Expand.lean`), each as
+generated or with one change or two: a number put at a bound, a name or an operator replaced by
+another, a line removed, said again or moved, a function made `@inline`, or the lines of a rule by
+which the compiler refuses a program. The Rust gives its verdict and its syntax tree (`front`), and
+the front end must expand the tree when the compiler compiles the program and refuse it when the
+compiler does. Compiled, the Rust runner on the bytecode and the Lean interpreter on the expansion
+(`LeanVM/Guest/Interp.lean`) must both hold or both fail, on the program's public input and on
+another, where the changes moved no address and no line. Two refusals of the compiler's the front
+end does not make, and they are counted and not failed: of a `HeapBuf` allocated after a call
+(`lower/hoist.rs`), and of a `keccak` destination of one cell.
+
 A program the compiler mistranslates, or constant arithmetic the compiler folds wrongly, or an
 instruction the prover executes wrongly, publishes other words than the Lean ones and fails the first;
-a published word that is not enforced fails the second. A failure is shrunk to a small program
-(lean-hedgehog), printed with the words expected.
+a published word that is not enforced fails the second; a rule of the compiler's the front end does
+not follow, or an expansion that means otherwise than the bytecode, fails the last. A failure is
+shrunk to a small program (lean-hedgehog), printed with the words expected.
 
     cargo build --release --manifest-path scripts/zkdsl-property/Cargo.toml
     lake build zkdsl-property
     lake build leanvm-verify && cargo build --release --manifest-path scripts/rust-verifier-cli/Cargo.toml
-    lake exe zkdsl-property           # 100 programs; a fifth as many through the two verifiers
+    lake exe zkdsl-property           # 100 programs; a fifth as many through the two verifiers,
+                                      # twenty times as many through the front end in Lean
     lake exe zkdsl-property scripts/zkdsl-property/target/release/leanvm-zkdsl-property 20000
 -/
 
@@ -717,6 +732,627 @@ def verifiers (rust verifier : Driver) (dir : System.FilePath) : Property IO := 
     classify "both verifiers refuse altered" (rustVerdict != "accept" && !leanVerdict)
     (rustVerdict == "accept") === leanVerdict
 
+/-! ## The front end in Lean against the compiler -/
+
+namespace Front
+
+open LeanVM.Guest
+
+/-- A value as Rust's derived `Debug` prints it on one line. -/
+inductive Printed where
+  | number (n : Nat)
+  | text (s : String)
+  /-- `Name`, `Name(a, b)`, and `(a, b)` under the empty name. -/
+  | tuple (name : String) (items : List Printed)
+  /-- `Name { field: a }`. -/
+  | fields (name : String) (items : List (String × Printed))
+  | list (items : List Printed)
+  deriving Repr, Inhabited
+
+/-- A reader of a text: its characters, and the place in them. -/
+abbrev Reader := ReaderT (Array Char) (StateT Nat (Except String))
+
+def peek : Reader (Option Char) := do return (← read)[← get]?
+
+def advance : Reader Unit := modify (· + 1)
+
+partial def blanks : Reader Unit := do
+  if (← peek) == some ' ' then
+    advance
+    blanks
+
+/-- The characters `keep` holds for, from here. -/
+partial def span (keep : Char → Bool) (found : String := "") : Reader String := do
+  match ← peek with
+  | some c => if keep c then advance *> span keep (found.push c) else pure found
+  | none => pure found
+
+def expect (c : Char) : Reader Unit := do
+  blanks
+  if (← peek) == some c then advance else throw s!"no `{c}` at character {← get}"
+
+/-- A string literal's characters after its opening quote, the escapes `Debug` writes read back. -/
+partial def quoted (found : String := "") : Reader String := do
+  let c ← peek
+  advance
+  match c with
+  | none => throw "a string without its end"
+  | some '"' => pure found
+  | some '\\' =>
+    let escaped ← peek
+    advance
+    match escaped with
+    | some 'n' => quoted (found.push '\n')
+    | some 't' => quoted (found.push '\t')
+    | some 'r' => quoted (found.push '\r')
+    | some '0' => quoted (found.push (Char.ofNat 0))
+    | some 'u' =>
+      expect '{'
+      let digits ← span (· != '}')
+      expect '}'
+      let code := digits.foldl (fun n d ↦ 16 * n + (if d.isDigit then d.toNat - '0'.toNat
+        else d.toLower.toNat - 'a'.toNat + 10)) 0
+      quoted (found.push (Char.ofNat code))
+    | some other => quoted (found.push other)
+    | none => throw "a string without its end"
+  | some other => quoted (found.push other)
+
+mutual
+/-- One value. -/
+partial def value : Reader Printed := do
+  blanks
+  match ← peek with
+  | some '"' => advance *> .text <$> quoted
+  | some '[' => advance *> .list <$> items ']'
+  | some '(' => advance *> .tuple "" <$> items ')'
+  | some c =>
+    if c.isDigit then
+      return .number (← span Char.isDigit).toNat!
+    if !(c.isAlpha || c == '_') then throw s!"no value at character {← get}"
+    let name ← span fun c ↦ c.isAlphanum || c == '_'
+    blanks
+    match ← peek with
+    | some '(' => advance *> .tuple name <$> items ')'
+    | some '{' => advance *> .fields name <$> named
+    | _ => pure (.tuple name [])
+  | none => throw "no value at the end"
+
+/-- Values between commas, up to the closing character. -/
+partial def items (close : Char) : Reader (List Printed) := do
+  blanks
+  if (← peek) == some close then
+    advance
+    return []
+  let first ← value
+  blanks
+  if (← peek) == some ',' then advance
+  (first :: ·) <$> items close
+
+/-- Named fields between commas, up to the closing brace. -/
+partial def named : Reader (List (String × Printed)) := do
+  blanks
+  if (← peek) == some '}' then
+    advance
+    return []
+  let name ← span fun c ↦ c.isAlphanum || c == '_'
+  expect ':'
+  let first ← value
+  blanks
+  if (← peek) == some ',' then advance
+  ((name, first) :: ·) <$> named
+end
+
+/-- A `Debug` print, read. -/
+def printed (text : String) : Except String Printed := do
+  let characters := text.toList.toArray
+  let (found, place) ← (value.run characters).run 0
+  if place < characters.size then throw s!"more after the value, at character {place}"
+  pure found
+
+/-! ### The compiler's syntax tree (`ast.rs`) as the front end's (`Source.lean`)
+
+The correspondence `scripts/guest-export` writes the guest's source by (`export/source.rs`). -/
+
+partial def expr : Printed → Except String Source.Expr
+  | .tuple "Lit" [.number n] => pure (.lit n)
+  | .tuple "WideLit" [.fields "E" [("c0", .number c0), ("c1", .number c1), ("c2", .number c2)]] =>
+    pure (.wide c0 c1 c2)
+  | .tuple "Gen" [] => pure .gen
+  | .tuple "GPow" [.number k] => pure (.gpow k)
+  | .tuple "GenPow" [e] => .genPow <$> expr e
+  | .tuple "Pow" [b, e] => .pow <$> expr b <*> expr e
+  | .tuple "Var" [.text x] => pure (.var x)
+  | .tuple "Add" [a, b] => .add <$> expr a <*> expr b
+  | .tuple "Mul" [a, b] => .mul <$> expr a <*> expr b
+  | .tuple "Sub" [a, b] => .sub <$> expr a <*> expr b
+  | .tuple "Div" [a, b] => .div <$> expr a <*> expr b
+  | .tuple "Mod" [a, b] => .mod <$> expr a <*> expr b
+  | .tuple "FieldDiv" [a, b] => .fdiv <$> expr a <*> expr b
+  | .tuple "Call" [.text f, .list args] => .call f <$> args.mapM expr
+  | .tuple "HeapBuf" [.number n] => pure (.heapBuf n)
+  | .tuple "HeapBufDyn" [e] => .heapBufDyn <$> expr e
+  | .tuple "StackBuf" [.number n] => pure (.stackBuf n)
+  | .tuple "Index" [a, i] => .index <$> expr a <*> expr i
+  | .tuple "Slice" [a, lo, hi] => .slice <$> expr a <*> expr lo <*> expr hi
+  | .tuple "ListLit" [.list es] => .list <$> es.mapM expr
+  | .tuple "ListComp" [body, .text var, lo, hi] =>
+    (.listComp · var · ·) <$> expr body <*> expr lo <*> expr hi
+  | other => throw s!"no expression: {repr other}"
+
+def flag : Printed → Except String Bool
+  | .tuple "true" [] => pure true
+  | .tuple "false" [] => pure false
+  | other => throw s!"no boolean: {repr other}"
+
+def name : Printed → Except String String
+  | .text s => pure s
+  | other => throw s!"no name: {repr other}"
+
+partial def stmt : Printed → Except String Source.Stmt
+  | .fields "Stmt" [("line", .number line), ("kind", kind)] => .mk line <$> (match kind with
+    | .tuple "Let" [.text x, e] => .let_ x <$> expr e
+    | .tuple "LetTuple" [.list xs, .text f, .list args] =>
+      (.letTuple · f ·) <$> xs.mapM name <*> args.mapM expr
+    | .tuple "AssertEq" [a, b] => .assertEq <$> expr a <*> expr b
+    | .tuple "AssertNe" [a, b] => .assertNe <$> expr a <*> expr b
+    | .tuple "AssertLt" [e, .tuple "Const" [.number k]] => (.assertLt · (.const k)) <$> expr e
+    | .tuple "AssertLt" [e, .tuple "Runtime" [bound]] =>
+      (fun e bound ↦ .assertLt e (.runtime bound)) <$> expr e <*> expr bound
+    | .tuple "Call" [.text f, .list args] => .call f <$> args.mapM expr
+    | .fields "HintWitness" [("dest", dest), ("name", .text stream)] =>
+      (.hintWitness · stream) <$> expr dest
+    | .fields "LetHintWitness" [("name", .text x), ("stream", .text stream)] =>
+      pure (.letHintWitness x stream)
+    | .fields "Print" [("label", .text label), ("value", e)] => .print label <$> expr e
+    | .fields "If" [("eq", eq), ("lhs", lhs), ("rhs", rhs), ("then", .list thn),
+        ("els", .list els), ("force_const", forced)] =>
+      (fun eq lhs rhs thn els forced ↦ .ite eq lhs rhs thn els forced) <$> flag eq <*> expr lhs
+        <*> expr rhs <*> thn.mapM stmt <*> els.mapM stmt <*> flag forced
+    | .fields "Match" [("targets", .list targets), ("x", x), ("arms", .list arms)] =>
+      (fun targets x arms ↦ .match_ targets x arms) <$> targets.mapM expr <*> expr x
+        <*> arms.mapM expr
+    | .tuple "Store" [a, i, v] => .store <$> expr a <*> expr i <*> expr v
+    | .fields "For" [("var", .text var), ("lo", .number lo),
+        ("hi", .tuple "Const" [.number k]), ("body", .list body)] =>
+      .for_ var lo (.const k) <$> body.mapM stmt
+    | .fields "For" [("var", .text var), ("lo", .number lo),
+        ("hi", .tuple "Runtime" [bound]), ("body", .list body)] =>
+      (fun bound body ↦ .for_ var lo (.runtime bound) body) <$> expr bound <*> body.mapM stmt
+    | .fields "Unroll" [("var", .text var), ("lo", lo), ("hi", hi), ("body", .list body)] =>
+      .unroll var <$> expr lo <*> expr hi <*> body.mapM stmt
+    | .tuple "Return" [.list es] => .ret <$> es.mapM expr
+    | .tuple "CallIfNe" [a, b, .text f, .list args] =>
+      (.callIfNe · · f ·) <$> expr a <*> expr b <*> args.mapM expr
+    | other => throw s!"no statement: {repr other}")
+  | other => throw s!"no statement: {repr other}"
+
+def shape : Printed → Except String Source.Shape
+  | .tuple "Scalar" [] => pure .scalar
+  | .tuple "StackBuf" [.number n] => pure (.stackBuf n)
+  | other => throw s!"no shape: {repr other}"
+
+def param : Printed → Except String Source.Param
+  | .fields "Param" [("name", .text x), ("kind", .tuple "Const" [])] => pure ⟨x, .const⟩
+  | .fields "Param" [("name", .text x), ("kind", .tuple "Runtime" [s])] =>
+    (⟨x, .runtime ·⟩) <$> shape s
+  | other => throw s!"no parameter: {repr other}"
+
+def func : Printed → Except String Source.Func
+  | .fields "Func" [("name", .text f), ("params", .list params), ("return_shapes", .list shapes),
+      ("body", .list body), ("inline", inline)] =>
+    (fun params shapes body inline ↦ ⟨f, params, shapes, body, inline⟩) <$> params.mapM param
+      <*> shapes.mapM shape <*> body.mapM stmt <*> flag inline
+  | other => throw s!"no function: {repr other}"
+
+def constArray : Printed → Except String (String × List (Nat × Nat × Nat))
+  | .tuple "" [.text x, .list words] =>
+    (x, ·) <$> words.mapM fun
+      | .fields "E" [("c0", .number c0), ("c1", .number c1), ("c2", .number c2)] =>
+        pure (c0, c1, c2)
+      | other => throw s!"no word: {repr other}"
+  | other => throw s!"no constant array: {repr other}"
+
+/-- The program of a syntax tree's print. -/
+def program (text : String) : Except String Source.Program := do
+  match ← printed text with
+  | .fields "Ast" [("funcs", .list funcs), ("const_arrays", .list arrays)] =>
+    return ⟨← funcs.mapM func, ← arrays.mapM constArray⟩
+  | other => throw s!"no program: {repr other}"
+
+/-! ### One change to a program's source -/
+
+/-- Whether a character is of a name or of a number. -/
+def wordCharacter (c : Char) : Bool := c.isAlphanum || c == '_'
+
+/-- A line cut into its names, its numbers, and every other character alone. -/
+def tokens (line : String) : List String :=
+  (line.toList.splitBy fun a b ↦ wordCharacter a && wordCharacter b).map String.ofList
+
+def isNumber (token : String) : Bool := token.front.isDigit
+
+/-- A name of the program's own, not a word of the language. -/
+def isName (token : String) : Bool :=
+  (token.front.isAlpha || token.front == '_') && !(["def", "return", "if", "elif", "else", "for",
+    "in", "assert", "lambda", "from", "import", "snark_lib", "inline"].contains token)
+
+def has (line part : String) : Bool := 1 < (line.splitOn part).length
+
+/-- A line no change touches: a loop's bound and the recursion's count, so that a changed program
+still ends. -/
+def guarded (line : String) : Bool :=
+  ["mul_range", "rec(", "if i == GEN ** 0:", "return acc"].any (has line)
+
+/-- The tokens `keep` holds for: each one's line and its place in the line. -/
+def places (lines : List String) (keep : String → Bool) : Array (Nat × Nat) :=
+  (lines.zipIdx.flatMap fun (line, i) ↦
+    if guarded line then []
+    else (tokens line).zipIdx.filterMap fun (token, j) ↦ if keep token then some (i, j) else none
+  ).toArray
+
+/-- The numbers a rule's bound may lie at, and the two beside `n`; none between a small count and
+`2^32`, where a buffer or an unrolling of that size compiles, and takes long. -/
+def boundNumbers (n : Nat) : List Nat :=
+  [0, 1, 2, n - 1, n + 1, 2 ^ 32 - 1, 2 ^ 32, 2 ^ 64 - 1, 2 ^ 64, 2 ^ 128 - 1, 2 ^ 128,
+    2 ^ 192 - 1, 2 ^ 192]
+
+/-- An operator, and the one written in its place. -/
+def operators : Array (String × String) :=
+  #[(" + ", " * "), (" * ", " + "), (" + ", " - "), (" * ", " / "), (" / ", " * "),
+    (" == ", " != "), (" != ", " == "), (" ** ", " * "), (" * ", " ** "), (" += ", " *= "),
+    (" < ", " == "), ("[0]", "[0:1]"), ("[0:2]", "[0:3]"), ("len=", "tail="), (", final=0", "")]
+
+/-- A line that names no cell: a change in it changes words, and no address. -/
+def namesNoCell (line : String) : Bool :=
+  !(["[", "Buf(", "GEN", "for ", "keccak", "hint_", "log(", "addr("].any (has line))
+
+/-- Functions to add before `main`, and statements to add in it: each at a rule by which the
+compiler refuses a program, or just inside it. -/
+def atRules : Array (List String × List String) :=
+  let run (n : Nat) := [s!"    w9 = StackBuf({n})"] ++
+    (List.range n).map fun i ↦ s!"    w9[{i}] = v0"
+  let idot := ["@inline", "def idot(s: StackBuf(2)):", "    return s[0] * s[1]", ""]
+  let must := ["def must(a, b):", "    assert a == b", "    return a", ""]
+  let arm (count : Nat) (call : String) :=
+    s!"match(log(same(GEN ** 1)), range(0, {count}), lambda j: {call})"
+  let widest := 2 ^ 128 - 1
+  #[-- The entry point: its `return`, and a call of it.
+    ([], ["    return"]),
+    ([], ["    return v0"]),
+    ([], ["    main()"]),
+    (["def again():", "    main()", "    return", ""], ["    again()"]),
+    -- A power's base is evaluated whatever the exponent.
+    (must, ["    e9 = must(v0, v0 + 1) ** 0"]),
+    (must, ["    e9 = must(v0, v0) ** 0"]),
+    ([], ["    e9 = v0 ** same(v0)"]),
+    ([], [s!"    e9 = same(v0) ** {widest}"]),
+    ([], ["    e9 = 2 ** 200"]),
+    ([], ["    e9 = GEN ** (3 - 5)"]),
+    -- A `StackBuf` and the shape a parameter asks for.
+    (idot, run 3 ++ ["    e9 = idot(w9)"]),
+    (idot, run 2 ++ ["    e9 = idot(w9)"]),
+    ([], run 3 ++ ["    e9 = dot(w9)"]),
+    ([], run 2 ++ ["    e9 = dot(w9[0:2])"]),
+    ([], ["    e9 = dot([v0, v0])"]),
+    ([], ["    x9 = [v0, same(v0)]", "    e9 = dot(x9)"]),
+    ([], ["    e9 = swap(v0)"]),
+    ([], run 2 ++ ["    e9 = same(w9)"]),
+    ([], run 2 ++ ["    x9 = swap(w9)", "    e9, f9 = two(x9[0], x9[1])"]),
+    ([], run 2 ++ ["    x9 = swap(swap(w9))", "    e9 = x9[0]"]),
+    ([], run 2 ++ ["    e9 = w9 + 1"]),
+    ([], run 2 ++ ["    w9[2] = v0"]),
+    ([], run 2 ++ ["    w9[0] = v0 + 1"]),
+    ([], run 2 ++ ["    e9 = w9[1:3]"]),
+    ([], run 2 ++ ["    x9 = w9[1:2]", "    e9 = x9[0]"]),
+    ([], run 2 ++ ["    w9 = StackBuf(3)", "    e9 = w9[2]"]),
+    ([], run 2 ++ ["    x9 = addr(w9)", "    x9[GEN ** 1] = v0"]),
+    ([], run 2 ++ ["    x9 = addr(w9)", "    x9[GEN ** 40] = v0"]),
+    ([], ["    w9 = StackBuf(0)", "    e9 = dot(w9)"]),
+    -- A frame and a call's cells below `2^32`, a heap index in its buffer.
+    ([], ["    w9 = StackBuf(4294967295)"]),
+    (["def wide(s: StackBuf(4294967295), i):", "    return i", ""], []),
+    ([], ["    w9 = HeapBuf(8)", s!"    x9 = w9 * GEN ** {widest}", "    x9[GEN ** 2] = 5"]),
+    ([], ["    w9 = HeapBuf(8)", "    x9 = w9 * GEN ** 1", "    x9[GEN ** 2] = 5"]),
+    ([], ["    w9 = HeapBuf(2)", "    w9[GEN ** 2] = v0"]),
+    ([], ["    w9 = HeapBuf(0)"]),
+    ([], ["    w9 = HeapBuf(same(GEN ** 2))", "    w9[GEN] = v0"]),
+    ([], ["    e9 = same(v0)", "    w9 = HeapBuf(e9 * 0 + GEN ** 2)", "    w9[GEN] = v0"]),
+    -- A range check's bound.
+    ([], ["    assert log(same(GEN ** 3)) < 1073741825"]),
+    ([], ["    assert log(same(GEN ** 32768)) < 65537"]),
+    ([], ["    assert log(same(GEN ** 3)) < 0"]),
+    -- A dispatch: its arms a builtin, a `Const` specialization, an inlined function, a run.
+    ([], [s!"    e9 = {arm 3 "const(j * 2 + 1)"}"]),
+    ([], [s!"    e9 = {arm 3 "pick(v0, j + 1)"}"]),
+    ([], [s!"    e9 = {arm 2 "same(v0)"}"]),
+    ([], [s!"    e9 = {arm 2 "g0(v0, j)"}"]),
+    ([], [s!"    e9 = {arm 1 "pick(v0, j)"}"]),
+    ([], [s!"    e9, f9 = {arm 2 "two(v0, j)"}"]),
+    ([], run 2 ++ [s!"    e9 = {arm 2 "swap(w9)"}"]),
+    ([], run 2 ++ [s!"    e9 = {arm 2 "dot(w9)"}"]),
+    -- A `Const` parameter's argument, and a call's arity.
+    ([], ["    e9 = pick(v0, same(v0))"]),
+    ([], ["    e9 = pick(v0, SIZE)"]),
+    ([], ["    e9 = pick(v0, GEN)"]),
+    ([], [s!"    e9 = pick(v0, {widest})"]),
+    ([], ["    e9 = pick(v0, 2 ** 64)"]),
+    ([], ["    e9 = two(v0, v0)"]),
+    ([], ["    e9, f9, g9 = two(v0, v0)"]),
+    ([], ["    e9 = nope(v0)"]),
+    ([], ["    e9 = nope + v0"]),
+    ([], ["    e9 = same"]),
+    -- Compile-time readings: an assertion's sides, a constant array, `const(...)`.
+    ([], ["    assert v0 != v0"]),
+    ([], ["    assert same(v0) != v0"]),
+    ([], ["    e9 = TABLE[3]"]),
+    ([], ["    e9 = TABLE[SIZE - 1]"]),
+    ([], ["    e9 = TABLE[same(v0)]"]),
+    ([], ["    e9 = TABLE"]),
+    ([], ["    TABLE = 5"]),
+    ([], ["    e9 = SIZE[0]"]),
+    ([], ["    e9 = const(v0)"]),
+    ([], ["    e9 = const(same(v0))"]),
+    ([], ["    e9 = const(7 % 3) + const(7 // 2)"]),
+    ([], ["    e9 = const(7 % 0)"]),
+    ([], ["    e9 = const(7 // 0)"]),
+    ([], ["    e9 = const(3 - 5)"]),
+    ([], [s!"    e9 = const({widest} + 1)"]),
+    ([], ["    e9 = same(v0) / same(0)"]),
+    ([], ["    assert_in_k(v0)"]),
+    ([], [s!"    assert_in_k(same(v0), {widest})"]),
+    ([], ["    v0 = same(v0)", "    v0 += 1", "    v0 *= v0"]),
+    -- A branch: folded, its bindings kept, or at runtime, its bindings dropped.
+    ([], ["    if const(SIZE == 3):", "        e9 = v0", "    else:", "        e9 = v0 + 1",
+      "    f9 = e9 * 2"]),
+    ([], ["    if SIZE == 3:", "        e9 = v0", "    f9 = e9"]),
+    ([], ["    if same(v0) == v0:", "        e9 = v0", "    f9 = e9"]),
+    ([], ["    if same(v0) != v0:", "        e9 = same(v0)", "    elif same(v0) == 7:",
+      "        e9 = 3"]),
+    -- A loop: unrolled, or a function of what it captures.
+    ([], ["    for j9 in unroll(3, 1):", "        e9 = j9"]),
+    ([], ["    for j9 in unroll(0, 1048577):", "        e9 = j9"]),
+    ([], ["    for j9 in unroll(0, 3):", "        e9 = j9 + v0", "    f9 = e9"]),
+    ([], ["    w9 = HeapBuf(4)", "    for j9 in mul_range(1, GEN ** 3):",
+      "        w9[j9] = v0 * j9", "    e9 = w9[GEN ** 2]"]),
+    ([], run 2 ++ ["    for j9 in mul_range(1, GEN ** 2):", "        c9 = w9[0] * j9"]),
+    ([], ["    e9 = v0", "    for j9 in mul_range(1, GEN ** 2):", "        e9 = j9",
+      "        f9 = e9 * e9"]),
+    ([], ["    e9 = same(v0)", "    for j9 in mul_range(1, GEN ** 2):", "        f9 = e9 * j9",
+      "        e9 = j9"]),
+    ([], ["    w9 = HeapBuf(9)", "    for j9 in mul_range(1, GEN ** 2):",
+      "        for k9 in mul_range(1, GEN ** 2):",
+      "            w9[j9 * k9 * k9 * k9] = j9 * k9"]),
+    ([], ["    for j9 in mul_range(1, GEN ** 2):", "        for k9 in unroll(0, 2):",
+      "            e9 = j9 * k9"]),
+    ([], ["    for j9 in mul_range(1, GEN ** 2):", "        if j9 == GEN:",
+      "            e9 = j9", "        else:", "            e9 = v0"]),
+    ([], ["    for j9 in mul_range(1, 1):", "        e9 = j9"]),
+    ([], ["    for j9 in mul_range(GEN, GEN ** 3):", "        e9 = j9"]),
+    ([], ["    for j9 in mul_range(1, same(GEN ** 2)):", "        e9 = j9"]),
+    -- The Keccak builtins' operands and keywords, and the hints' sizes.
+    ([], ["    w9 = StackBuf(2)", "    keccak([1, 2], [3, 4], w9, len=65)"]),
+    ([], ["    w9 = StackBuf(2)", "    keccak([1, 2], [3, 4], w9, len=40)"]),
+    ([], ["    w9 = StackBuf(2)", "    keccak([1, 2], [3, 0], w9, len=40)"]),
+    ([], ["    w9 = StackBuf(2)", "    keccak([1, 2], [3, 4], w9, len=64, len=64)"]),
+    ([], ["    w9 = StackBuf(13)", "    keccak([1, 2], [3, 4], w9, state=w9)"]),
+    ([], ["    w9 = StackBuf(2)", "    keccak([1, 2, 3], [4, 5], w9)"]),
+    ([], ["    w9 = StackBuf(3)", "    keccak([1, 2], [3, 4], w9)"]),
+    ([], ["    w9 = StackBuf(1)", "    hint_decompose_bits_exponent(w9, GEN, 41)"]),
+    ([], ["    w9 = StackBuf(4)", "    hint_decompose_bits_exponent(w9, same(GEN ** 5), 4)"]),
+    ([], ["    w9 = StackBuf(4)", "    for j9 in unroll(0, 4):", "        w9[j9] = 1",
+      "    e9 = hint_log2_ceil(w9, 4, 0)"]),
+    ([], ["    w9 = StackBuf(4)", "    e9 = hint_log2_ceil(w9, 129, 0)"])]
+
+/-- A program's source after its changes, the changes, and whether its two runs are compared. They
+are when the changes leave every address and the order of the program's lines as they were. The
+expansion does not say where a frame or a buffer lies, so a program that reaches a cell by
+another's address means nothing there; and the interpreter gives a cell read before it is written
+the word written later, where the Rust runner has read it as zero. -/
+structure Changed where
+  source : String
+  kind : String
+  change : String
+  compared : Bool := true
+
+/-- A source with one change: a number put at a bound, a name or an operator replaced by another,
+a line removed, said again or moved, a function made `@inline`, or the lines of a rule added. -/
+def genChange (source : String) : Gen Changed := do
+  let lines := source.splitOn "\n"
+  let line (i : Nat) := lines.getD i ""
+  let pick {α : Type} [Inhabited α] (xs : Array α) : Gen α := do
+    return xs.getD (← Gen.nat (.constant 0 (xs.size - 1))) default
+  let changed (kind : String) (i : Nat) (new : List String) (compared : Bool := true) : Changed :=
+    ⟨"\n".intercalate new, kind, s!"{kind}, at line {i + 1}: {(line i).trimAscii}", compared⟩
+  let replace (site : Nat × Nat) (new : String) : List String :=
+    lines.modify site.1 fun line ↦ String.join ((tokens line).set site.2 new)
+  let free := (lines.zipIdx.filterMap fun (line, i) ↦
+    if guarded line || line.trimAscii.isEmpty then none else some i).toArray
+  let names := (lines.flatMap fun line ↦ (tokens line).filter isName).eraseDups.toArray
+    ++ #["main", "nope"]
+  -- The names of buffers and pointers: as a word, one is its address.
+  let pointers := ["p", "r", "s", "t"] ++ lines.filterMap fun line ↦
+    if has line "Buf(" then (tokens line.trimAscii.toString).head? else none
+  let start := lines.idxOf "def main():"
+  -- A place in `main`: a line put anywhere else could make a function call itself.
+  let inMain (count : Nat) : Gen Nat := Gen.nat (.constant (start + 1) (count - 1))
+  let number : Gen Changed := do
+    let (i, j) ← pick (places lines isNumber)
+    let new ← Gen.element (boundNumbers ((tokens (line i)).getD j "0").toNat!)
+    pure (changed "a number at a bound" i (replace (i, j) (toString new)) (namesNoCell (line i)))
+  let name : Gen Changed := do
+    let site ← pick (places lines isName)
+    let new ← pick names
+    pure (changed "another name" site.1 (replace site new)
+      (namesNoCell (line site.1) && !pointers.contains new))
+  let operator : Gen Changed := do
+    let sites := (lines.zipIdx.flatMap fun (line, i) ↦
+      if guarded line then []
+      else operators.toList.filterMap fun (old, new) ↦
+        match line.splitOn old with
+        | first :: rest@(_ :: _) => some (i, first ++ new ++ old.intercalate rest)
+        | _ => none).toArray
+    let (i, new) ← pick sites
+    pure (changed "another operator" i (lines.set i new) (namesNoCell (line i)))
+  let removed : Gen Changed := do
+    let i ← pick free
+    pure (changed "a line removed" i (lines.eraseIdx i) false)
+  let again : Gen Changed := do
+    let i ← pick free
+    let target ← inMain lines.length
+    pure (changed "a line said again" i (lines.take target ++ [line i] ++ lines.drop target)
+      false)
+  let moved : Gen Changed := do
+    let i ← pick free
+    let rest := lines.eraseIdx i
+    let target ← inMain rest.length
+    pure (changed "a line moved" i (rest.take target ++ [line i] ++ rest.drop target) false)
+  let inlined : Gen Changed := do
+    let i ← pick (free.filter fun i ↦ (line i).startsWith "def ")
+    pure (changed "a function made inline" i (lines.take i ++ ["@inline"] ++ lines.drop i))
+  let rule : Gen Changed := do
+    let (functions, statements) ← pick atRules
+    -- After the first binding, `v0`, as far as after the `return` that ends `main`, and in the
+    -- block of the line it comes before.
+    let target ← Gen.nat (.constant (start + 3) (lines.length - 1))
+    let deeper := String.ofList (((line target).toList.takeWhile (· == ' ')).drop 4)
+    pure ⟨"\n".intercalate (lines.take start ++ functions ++ (lines.take target).drop start
+        ++ statements.map (deeper ++ ·) ++ lines.drop target), "the lines of a rule",
+      s!"the lines of a rule, at line {target + 1}: {"; ".intercalate (functions ++ statements)}",
+      true⟩
+  Gen.frequency [(4, number), (4, name), (2, operator), (1, removed), (1, again), (1, moved),
+    (1, inlined), (8, rule)]
+
+/-- A program's source: unchanged, or with one change or two. Most parse; the compiler refuses
+many, and the rest compile to a program that runs as written or otherwise. -/
+def genChanged (program : Program) : Gen Changed := do
+  let one := genChange program.source
+  let two : Gen Changed := do
+    let first ← one
+    let second ← genChange first.source
+    -- Two rules' buffers have one name: the second may be smaller than the first's loop.
+    let rules := first.kind == "the lines of a rule" && second.kind == first.kind
+    pure ⟨second.source, "two changes", s!"{first.change}\n# then {second.change}",
+      first.compared && second.compared && !rules⟩
+  Gen.frequency [(1, pure ⟨program.source, "unchanged", "unchanged", true⟩), (7, one), (2, two)]
+
+/-! ### The expansion, run -/
+
+/-- `g^i ↦ i` below `2^14`. -/
+def smallLogs : Std.HashMap Nat Nat := Id.run do
+  let mut logs : Std.HashMap Nat Nat := {}
+  let mut x : K := 1
+  for i in List.range (2 ^ 14) do
+    logs := logs.insert (Interp.keyOf x) i
+    x := x * g
+  return logs
+
+def logTables : Interp.DlogTables := Interp.DlogTables.build
+
+/-- The interpreter's discrete logarithm: the small powers, then Pohlig-Hellman. -/
+def logOf (a : K) : Option Nat := smallLogs[Interp.keyOf a]? <|> Interp.dlogWith logTables a
+
+/-- What a run came to. -/
+inductive Outcome where
+  | holds
+  | fails (why : String)
+  /-- It stopped at a bound of its runner, which the other runner need not have, or read a cell
+  nothing wrote: not compared. -/
+  | stopped (why : String)
+  deriving Repr
+
+/-- Run the expansion's `main` on a public input and the witness streams, a name's entries put
+together in their order. -/
+def expansionRuns (functions : Core.Program) (x y : E) (streams : List (String × List (List E))) :
+    Outcome :=
+  let configuration : Interp.Cfg := {
+    program := functions,
+    initMem := fun a ↦ if a == gpowK 0 then some x else if a == gpowK 1 then some y else none,
+    dlog := logOf,
+    streams := (streams.map (·.1)).eraseDups.map fun name ↦
+      (name, (streams.filter (·.1 == name)).flatMap (·.2)) }
+  match Interp.run configuration 1 [] (fuel := 50000) with
+  | .ok (_, state) =>
+    -- The interpreter checks an address only in a range check; the machine's memory has the
+    -- g-powers below `2^28` and no other cell.
+    let wild := state.cls.keys.find? fun
+      | .mem a => (logOf (K.ofBits a)).all (2 ^ 28 ≤ ·)
+      | .val .. => false
+    if wild.isSome then .fails s!"a cell outside the memory: {repr wild}" else .holds
+  | .error "interpreter fuel exhausted" => .stopped "the interpreter's fuel"
+  | .error e => .fails e
+
+/-- The Rust runner's answer as an outcome. A run past the steps or the cells a proof can hold
+stopped at the runner's bound; and one that read a cell nothing wrote holds for the runner, which
+the prover then refuses, where the interpreter needs the cell's word or does not. -/
+def bytecodeRuns (answer : String) : Outcome :=
+  if answer == "ok" then .holds
+  else if has answer "fault: StepLimit" || has answer "fault: OutOfMemory"
+      || answer.startsWith "unconstrained-reads" then .stopped answer
+  else .fails answer
+
+end Front
+
+/-- The compiler and the front end in Lean (`LeanVM/Guest/Expand.lean`) on one program, as generated
+or with one change or two: both compile it or both refuse it; and compiled, the bytecode the Rust
+executes and the expansion the interpreter runs (`LeanVM/Guest/Interp.lean`) hold on the same
+public inputs, where the runs are compared (`Front.Changed`). A source the Rust parser refuses has
+no syntax tree to give the front end. -/
+def frontEnd (rust : Driver) (dir : System.FilePath) : Property IO := propertyM do
+  let program ← forAllWith (fun _ ↦ "a program, shown changed below") genProgram
+  let changed ← forAllWith (fun c ↦ s!"{c.source}\n# {c.change}\n# publishes {
+    literal program.published.1}, {literal program.published.2}") (Front.genChanged program)
+  let wrong ← forAll (Gen.nat (.exponential 1 (2 ^ 192 - 1)))
+  pure do
+    let path := (dir / "front.py").toString
+    evalIO (IO.FS.writeFile path changed.source)
+    let (x, y) := program.published
+    let unchanged := changed.kind == "unchanged"
+    label changed.kind
+    let answer ← rust.ask ["front", path]
+    match answer.splitOn "\t" with
+    | [verdict, tree] =>
+      let source ← match Front.program tree with
+        | .ok source => pure source
+        | .error e => failWith s!"the syntax tree was not read: {e}"
+      let expansion := LeanVM.Guest.Expand.expandProgram source
+      let compiled := verdict == "ok"
+      cover 20 "compiled by both" (compiled && expansion.toOption.isSome)
+      cover 20 "refused by both" (!compiled && expansion.toOption.isNone)
+      annotate s!"the compiler: {verdict}"
+      match expansion with
+      | .error e =>
+        annotate s!"the front end: {e}"
+        ensure (!compiled) "the front end refuses a program the compiler compiles"
+      | .ok functions =>
+        -- The two refusals of the compiler's the front end is known not to make: of a `HeapBuf`
+        -- allocated after a call whose hint it cannot move before the call, and of a `keccak`
+        -- destination of one cell.
+        let hoisting := Front.has verdict "follows the function's first call"
+        let oneCell := Front.has verdict "a keccak destination is a 2-cell run (the digest)"
+        classify "refused by the compiler's `HeapBuf` hoisting alone" hoisting
+        classify "refused by the compiler alone: a `keccak` destination of one cell" oneCell
+        ensure (compiled || hoisting || oneCell)
+          "the front end expands a program the compiler refuses"
+        classify "compiled by both, the runs not compared" (compiled && !changed.compared)
+        let inputs := [(x, "the program's words"), (x + word wrong, "another first word")]
+        if compiled && changed.compared then for (first, name) in inputs do
+          let words := limbs first ++ limbs y ++ witnessWords program.witness
+          let rustRun := Front.bytecodeRuns (← rust.ask (["exec", path] ++ words))
+          let leanRun := Front.expansionRuns functions first y program.witness
+          annotate s!"on {name}, the bytecode: {repr rustRun}"
+          annotate s!"on {name}, the expansion: {repr leanRun}"
+          match rustRun, leanRun with
+          | .stopped _, _ | _, .stopped _ => label "a run stopped at its runner's bound"
+          | .holds, .holds =>
+            ensure (!unchanged || first == x) "the program holds on another public input"
+          | .fails _, .fails _ =>
+            ensure (!unchanged || first != x) "the program fails on its own words"
+          | .holds, _ => failWith s!"on {name} the bytecode holds and the expansion does not"
+          | _, .holds => failWith s!"on {name} the expansion holds and the bytecode does not"
+    | _ =>
+      ensure (answer.startsWith "parse-error") s!"the parser: {answer}"
+      ensure (!unchanged) s!"the program does not parse: {answer}"
+      label "refused by the parser"
+
 end ZkdslProperty
 
 /-- The driver: the Rust binary's path may be given, and after it the number of programs. -/
@@ -737,7 +1373,9 @@ def main (args : List String) : IO UInt32 := do
       (cases (ZkdslProperty.compiles rust dir)).withCoverFrom 50),
      ("a statement that cannot hold is refused", cases (ZkdslProperty.refuses rust dir)),
      ("the Lean and the Rust verifier agree on its proof, altered or not",
-      ((ZkdslProperty.verifiers rust verifier dir).withTests (count / 5 + 1)).withCoverFrom 20)]
+      ((ZkdslProperty.verifiers rust verifier dir).withTests (count / 5 + 1)).withCoverFrom 20),
+     ("the front end in Lean and the compiler agree on a program",
+      ((ZkdslProperty.frontEnd rust dir).withTests (20 * count)).withCoverFrom 100)]
     (select := select)
   IO.FS.removeDirAll dir
   return if ok then 0 else 1
