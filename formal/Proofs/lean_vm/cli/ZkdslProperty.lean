@@ -2844,7 +2844,8 @@ def recorded : List (String × (Row → Bool)) :=
       ++ "compile-time bounds (FINDINGS.md, 7)",
     fun row ↦ row.shape.builtin == "keccak_cells" && row.parted == ["the reference rejects it"]
       && Front.has row.shape.shape "from a runtime start"),
-   ("`addr` outside a whole right-hand side: both take it, the reference does not",
+   ("`addr` outside a whole right-hand side: both take it, the reference does not "
+      ++ "(FINDINGS.md, 8)",
     fun row ↦ row.shape.builtin == "addr" && row.parted.contains "the reference rejects it"
       && row.frontEnd == "expands" && row.compiler == "compiles")]
 
