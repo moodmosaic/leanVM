@@ -1,6 +1,6 @@
 # Findings of the property tests
 
-What the generated-input tests ([lean-hedgehog](https://github.com/hedgehogqa/lean-hedgehog)) found in the Rust, with how to see each again. In short: no bug. The Rust agreed with the Lean definitions on every input but one, a panic no proof reaches (1 below, since fixed on `main`), and the recursion guest refused every changed hint but the words it never reads (2 below). The scan of 2026-12-15 added coverage labels, shape sweeps and a three-word guest check, and found no new disagreement and no production bug. Neither did the runs on `9c35d83920` of 2026-12-23, after the suite was ported to it. The checks added there found one disagreement, between the front end in Lean and the compiler, on a program the compiler refuses and no proof reaches (5 below). The list of every builtin's shapes then found one in test machinery: the interpreter of the core IR refuses a hint the runner answers (6 below). It also found the language's reference narrower than the compiler and the front end on `keccak_cells` (7 below).
+What the generated-input tests ([lean-hedgehog](https://github.com/hedgehogqa/lean-hedgehog)) found in the Rust, with how to see each again. In short: no bug. The Rust agreed with the Lean definitions on every input but one, a panic no proof reaches (1 below, since fixed on `main`), and the recursion guest refused every changed hint but the words it never reads (2 below). The scan of 2026-12-15 added coverage labels, shape sweeps and a three-word guest check, and found no new disagreement and no production bug. Neither did the runs on `9c35d83920` of 2026-12-23, after the suite was ported to it. The checks added there found one disagreement, between the front end in Lean and the compiler, on a program the compiler refuses and no proof reaches (5 below). The list of every builtin's shapes then found one in test machinery: the interpreter of the core IR refuses a hint the runner answers (6 below). It also found the language's reference narrower than the compiler and the front end on `keccak_cells` and on `addr` (7 and 8 below).
 
 The tests are the Lean files of this directory (Lean alone, run by `lake exe lean-property`) and seven drivers that run the Rust beside the Lean definitions, each with a Rust harness on a line protocol. [README.md](README.md) says how they are laid out and run.
 
@@ -200,6 +200,22 @@ Neither check is a proof: a run `cpu::execute` refuses is not thereby one no tra
 - **Is it a bug?** No. The sentence is narrower than the language, and both sides take what it leaves out the same way.
 - **Worth doing**: write "a `StackBuf`, or a slice" there, or name the heap slice from a runtime start; and a test of the compiler with one. Low priority.
 
+## 8. `addr` is taken in any position, where the reference allows a whole right-hand side (documentation)
+
+- **Where**: `crates/zkdsl_compiler/zkDSL.md`, of `p = addr(sb)`: "Only valid as a whole right-hand side." The compiler takes it in any expression: `FnLower::stmt` (`lower.rs`) binds `p = addr(sb)` as an address, with the comment "in any other position `expr` has to materialize it into a cell instead", and `FnLower::expr` does so. Its own test has one (`tests/suite/stack_bits.rs`, `assert addr(bits) == ptr`). The front end follows the compiler (`Expand.lean`, `expr`'s arm of `addr`, which calls `materialize`). The sentence is as `d1c9175ff0` wrote it.
+- **What**: both sides take `addr` as a factor of a product, as an operand of an assertion, as a call's argument and as the word stored into a cell.
+- **See it**: `zkdsl-property`'s shapes check holds three such rows under the record "`addr` outside a whole right-hand side", and the assertion's under "`addr` of one run twice". After `s = StackBuf(1)` and `s[0] = 7`, each of these as `main`'s next line compiles and expands, with `def same(x): return x` for the second and `t = StackBuf(1)` for the third:
+
+  ```
+  p = addr(s) * GEN
+  q = same(addr(s))
+  t[0] = addr(s)
+  ```
+
+  and both runs hold. `p = addr(s)` then `assert addr(s) == p` compiles and expands too, and the bytecode holds where the interpreter stops at a write-once conflict: it places no frame, so each materialized address is a word of its own, which the front end's header says.
+- **Is it a bug?** No. The sentence is narrower than the language, and the compiler's comment and test say the other positions are meant.
+- **Worth doing**: say there that `addr` in any other position costs a cell. Low priority.
+
 ## What the 2026-12-15 scan found and changed
 
 No new disagreement between the Rust and the Lean definitions and no production bug. The baseline default runs on `2c98533032` failed two drivers, both stale property code from the 192-bit rebase, and the scan repaired them with the other generator changes below:
@@ -322,7 +338,7 @@ Each check below was run against a fault seeded in the Rust and then removed. Th
   - A store through a runtime index past its `HeapBuf`, 1 row: the cell it lands on is another's in the runner's memory and nobody's in the interpreter's, which fixes no layout.
   - A `hint_decompose_digits_exponent` whose exponent is at or past `2^nbits`, or whose runtime start is at or past `g^128`, 7 rows: the runner's hint answers and the interpreter's refuses (6 above).
   - `keccak_cells` of a heap slice from a runtime start, 7 rows: both sides take it and the reference does not (7 above).
-  - `addr` outside a whole right-hand side, 3 rows: both sides take it and the reference does not.
+  - `addr` outside a whole right-hand side, 3 rows: both sides take it and the reference does not (8 above).
 - **The faults**: five in the front end, each failing the check, which draws nothing and so fails the same way every time. A `hint_limbs` destination of four cells taken (`cells.length ≤ 4`):
 
   ```
@@ -347,7 +363,7 @@ Each check below was run against a fault seeded in the Rust and then removed. Th
   ```
 
   And the three faults of the check above: with no cap on a range check's bound, the rows `k = 1073741825` and `k = 4294967296` of the range check are taken by the front end alone; with the base of `b ** 0` left out, the row "a call to the power `0`, the call's assertion failing" holds in the expansion alone; with a power multiplying at the exponent's zero bits, seven rows of a word to a power do.
-- **Is it a bug?** No new disagreement between the compiler and the front end: on 1,775 shapes the only programs one side takes and the other refuses are finding 5's and the hoisting's. Of the runs that part, one cause was written nowhere, the interpreter's bounds on the digits hint (6 above). The reference is narrower than both sides on `keccak_cells` (7 above).
+- **Is it a bug?** No new disagreement between the compiler and the front end: on 1,775 shapes the only programs one side takes and the other refuses are finding 5's and the hoisting's. Of the runs that part, one cause was written nowhere, the interpreter's bounds on the digits hint (6 above). The reference is narrower than both sides on `keccak_cells` and on `addr` (7 and 8 above).
 
 ## What agreed, and at how many cases
 
