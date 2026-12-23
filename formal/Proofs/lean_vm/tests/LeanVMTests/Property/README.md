@@ -1,6 +1,6 @@
 # Property tests
 
-Property tests of leanVM, written with [lean-hedgehog](https://github.com/hedgehogqa/lean-hedgehog): the Lean properties that need no Rust harness, and the seven drivers that compare the Rust with the Lean definitions on generated inputs. What each driver checks, what the runs found, and what they do not cover are in [property-findings](../../../../notes/property-findings.md).
+Property tests of leanVM, written with [lean-hedgehog](https://github.com/hedgehogqa/lean-hedgehog): the Lean properties that need no Rust harness, and the seven drivers that compare the Rust with the Lean definitions on generated inputs. What each driver checks, what the runs found, and what they do not cover are in [FINDINGS.md](FINDINGS.md).
 
 ## Layout
 
@@ -10,7 +10,7 @@ Property tests of leanVM, written with [lean-hedgehog](https://github.com/hedgeh
 | `formal/lean_vm/cli/*Property.lean` | the driver of each property set, each an executable |
 | `formal/lean_vm/scripts/*-property/` | the Rust harness of each driver, on a tab-separated line protocol |
 | `formal/lean_vm/scripts/rust-verifier-cli/` | the Rust verifier used by `zkdsl-property` |
-| `formal/notes/property-findings.md` | what the drivers found and what is not covered |
+| `formal/lean_vm/tests/LeanVMTests/Property/FINDINGS.md` | what the drivers found and what is not covered |
 
 The field `E` is 192 bits, three 64-bit limbs, and a machine word is an `E`; the line protocols carry its three limbs in order. The byte operations, hash calls and signatures use the types of `Statement/` and the crates they test.
 
@@ -33,4 +33,4 @@ The drivers take the number of cases as their second argument, after the harness
 
 ## Coverage
 
-Every property marks the kinds of its generated cases with `classify`, `cover`, `label` or `collect`, and a passing report prints each kind's share. A `cover` minimum is asked only from the property's `withCoverFrom` count, so short runs and rechecks report shares without enforcing minimums. The generators cover the shapes the labels name, including short and cut multilinear tables, rates and lane counts, bit-fold row counts, both pruned leanXMSS nodes, and bytecode, public-input and proof alterations; `property-findings.md` records the counts and the seeded mutations that made each changed property fail.
+Every property marks the kinds of its generated cases with `classify`, `cover`, `label` or `collect`, and a passing report prints each kind's share. A `cover` minimum is asked only from the property's `withCoverFrom` count, so short runs and rechecks report shares without enforcing minimums. The generators cover the shapes the labels name, including short and cut multilinear tables, rates and lane counts, bit-fold row counts, both pruned leanXMSS nodes, and bytecode, public-input and proof alterations; `FINDINGS.md` records the counts and the seeded mutations that made each changed property fail.
