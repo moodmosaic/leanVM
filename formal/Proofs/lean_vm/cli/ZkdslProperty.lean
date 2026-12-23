@@ -2841,7 +2841,7 @@ def recorded : List (String × (Row → Bool)) :=
     fun row ↦ row.shape.builtin == "HeapBuf" && run row "the expansion holds"
       && Front.has row.shape.shape "the index a word, past it"),
    ("`keccak_cells` of a slice from a runtime start: both take it, the reference names only "
-      ++ "compile-time bounds",
+      ++ "compile-time bounds (FINDINGS.md, 7)",
     fun row ↦ row.shape.builtin == "keccak_cells" && row.parted == ["the reference rejects it"]
       && Front.has row.shape.shape "from a runtime start"),
    ("`addr` outside a whole right-hand side: both take it, the reference does not",
