@@ -2,19 +2,19 @@
 
 What the generated-input tests ([lean-hedgehog](https://github.com/hedgehogqa/lean-hedgehog)) found in the Rust, with how to see each again. In short: no bug. The Rust agreed with the Lean definitions on every input but one, a panic no proof reaches (1 below, since fixed on `main`), and the recursion guest refused every changed hint but the words it never reads (2 below). The scan of 2026-12-15 added coverage labels, shape sweeps and a three-word guest check, and found no new disagreement and no production bug.
 
-The tests are `formal/lean_vm/tests/LeanVMTests/Property/` (Lean alone, run by `lake exe lean-property`) and seven drivers that run the Rust beside the Lean definitions, each with a Rust harness on a line protocol. The property README is `formal/lean_vm/tests/LeanVMTests/Property/README.md`.
+The tests are the Lean files of this directory (Lean alone, run by `lake exe lean-property`) and seven drivers that run the Rust beside the Lean definitions, each with a Rust harness on a line protocol. [README.md](README.md) says how they are laid out and run.
 
 | driver | harness | what it compares |
 | --- | --- | --- |
 | `lake exe rust-property` | `scripts/rust-property` | fields, multilinear helpers, Keccak, the streamed hasher, the prover's sponge |
-| `lake exe zkdsl-property` | `scripts/zkdsl-property`, `scripts/rust-verifier-cli` | the zkDSL compiler and both provers on generated programs; the Lean and the Rust verifier on their proofs |
-| `lake exe scheme-property` | `scripts/scheme-property` | leanSPHINCS and leanXMSS, the Rust against the statement's, the leanXMSS key pruned to twelve leaves |
-| `lake exe da-property` | `scripts/da-property` | LeanDA's codewords, commitments and cell openings against the statement's |
+| `lake exe zkdsl-property` | `scripts/zkdsl-property`, `scripts/rust-verifier-cli` | the zkDSL compiler and the prover on generated programs; the Lean and the Rust verifier on their proofs |
+| `lake exe scheme-property` | `scripts/scheme-property` | leanSPHINCS and leanXMSS, the Rust against the statement's, the leanXMSS key pruned at a height of at most 12 |
+| `lake exe da-property` | `scripts/da-property` | LeanDA's codewords and commitments against the statement's, and a cell's opening against its path's climb to the statement's commitment |
 | `lake exe agg-property` | `scripts/agg-property` | the aggregation through the public API: which claims a proof verifies for, bad children, altered signatures |
 | `lake exe guest-property` | `scripts/guest-property` | the recursion guest on honest witnesses with one, two or three hint words changed |
-| `lake exe kernel-property` | `scripts/kernel-property` | the vector kernels: the experimental `x8` and `f192x8`, the bit folds, the stable lanes, the word products, the byte operations |
+| `lake exe kernel-property` | `scripts/kernel-property` | the vector kernels: `x8` and `f192x8`, the bit folds, the carry-less word product, the bit transpose |
 
-To build and run one, from `formal/lean_vm`:
+To build and run one, from `formal/Proofs/lean_vm`:
 
 ```sh
 cargo build --release --manifest-path scripts/rust-property/Cargo.toml
