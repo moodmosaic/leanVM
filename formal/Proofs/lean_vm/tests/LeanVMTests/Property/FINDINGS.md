@@ -1,6 +1,6 @@
 # Findings of the property tests
 
-What the generated-input tests ([lean-hedgehog](https://github.com/hedgehogqa/lean-hedgehog)) found in the Rust, with how to see each again. In short: no bug. The Rust agreed with the Lean definitions on every input but one, a panic no proof reaches (1 below, since fixed on `main`), and the recursion guest refused every changed hint but the words it never reads (2 below). The scan of 2026-12-15 added coverage labels, shape sweeps and a three-word guest check, and found no new disagreement and no production bug. Neither did the runs on `9c35d83920` of 2026-12-23, after the suite was ported to it. The checks added there found one disagreement, between the front end in Lean and the compiler, on a program the compiler refuses and no proof reaches (5 below).
+What the generated-input tests ([lean-hedgehog](https://github.com/hedgehogqa/lean-hedgehog)) found in the Rust, with how to see each again. In short: no bug. The Rust agreed with the Lean definitions on every input but one, a panic no proof reaches (1 below, since fixed on `main`), and the recursion guest refused every changed hint but the words it never reads (2 below). The scan of 2026-12-15 added coverage labels, shape sweeps and a three-word guest check, and found no new disagreement and no production bug. Neither did the runs on `9c35d83920` of 2026-12-23, after the suite was ported to it. The checks added there found one disagreement, between the front end in Lean and the compiler, on a program the compiler refuses and no proof reaches (5 below). The list of every builtin's shapes then found one in test machinery: the interpreter of the core IR refuses a hint the runner answers (6 below).
 
 The tests are the Lean files of this directory (Lean alone, run by `lake exe lean-property`) and seven drivers that run the Rust beside the Lean definitions, each with a Rust harness on a line protocol. [README.md](README.md) says how they are laid out and run.
 
@@ -149,6 +149,34 @@ Neither check is a proof: a run `cpu::execute` refuses is not thereby one no tra
 - **Is it a bug in a proof?** No. A program with such a destination has no bytecode, so nothing is proved or verified about it, and the guest has none, since the compiler compiles the guest. The front end is the side that differs: the compiler and the language's reference agree. What it costs is the front end's claim to decide as the compiler does, as with the nine rules of `99ee34df69`.
 - **Worth doing**: refuse a one-cell destination in `keccakOut` with the compiler's message, and pin it in `ExpandDrift.lean`. Low priority.
 
+## 6. The interpreter refuses a `hint_decompose_digits_exponent` the runner answers (test machinery; not reachable)
+
+- **Where**: `LeanVM/Guest/Interp.lean`, `execHint`'s arm of `digitsExp`: it stops when the value's exponent `n` is `2^nbits` or more ("of g^{n}, not below g^(2^{nbits})"), and when a runtime start's exponent is 128 or more ("start g^{s}, not below g^128"). `crates/prover/lean_vm_core/src/cpu/execute.rs`, the arm of `RHint::DigitDecomposeExp`: it asks `bounded_dlog(x, nbits)` for the value and `bounded_dlog(y, 7)` for the start (`cpu/hints.rs`), which for fewer than 17 bits finds any exponent below `2^17`, and writes the digits of the exponent it found, a digit from bit 128 on as zero. The statement's executor does as the Rust does (`Spec/Prover/Execute.lean`, `expOf` over `boundedDlog`). The language's reference leaves the bound to the program (`crates/zkdsl_compiler/zkDSL.md`: "where `x = GEN ** n` and `n < 2^nbits`"). Each side reads so since it entered this repository (the interpreter in `b6167fe429`, the runner's search in `1a37914825` and `524a27ce15`), so no commit parted them.
+- **What**: the interpreter stops on a program the runner runs: a `hint_decompose_digits_exponent` of `GEN ** n` with `2^nbits ≤ n < 2^17`, or from a runtime start `GEN ** s` with `128 ≤ s < 2^17`. The interpreter's header calls it the witness generation of `lean_vm_core::cpu::execute` on the core IR, and names no difference here.
+- **See it**: `zkdsl-property`'s check "the compiler and the front end agree with the reference on every shape" holds seven such rows under the record "a hint's exponent or start past its bound". The smallest programs, the exponent `2` asked in one bit and the start `GEN ** 128`:
+
+  ```
+  def main():
+      d = StackBuf(1)
+      hint_decompose_digits_exponent(d, GEN ** 2, 1, 1, 1, 0)
+      return
+  ```
+
+  ```
+  def same(x):
+      return x
+
+  def main():
+      d = StackBuf(1)
+      s = same(GEN ** 128)
+      hint_decompose_digits_exponent(d, GEN, 1, 1, 1, s)
+      return
+  ```
+
+  The harness's `exec` answers `ok` on both. `Interp.run` on the expansion of the first stops with "hint_decompose_digits_exponent of g^2, not below g^(2^1)", and on the second's with "hint_decompose_digits_exponent start g^128, not below g^128". With `GEN ** 1`, with the start `GEN ** 127` and with the integer start `128`, both sides hold. With `GEN ** 131072` both stop, the runner at `NotAGPower`.
+- **Is it a bug in a proof?** No. The interpreter is test machinery, of which its header says that nothing is proved, and a hint's words are advice that the program constrains itself. What reads the interpreter is `guest-diff`, `guest-core`, `guest-cert` and the compiler's test programs in `tests/LeanVMTests/Guest/Vc.lean`: a program with such a hint would stop there and run in the Rust.
+- **Worth doing**: let the interpreter answer as the runner and the statement's executor do, or name the two refusals in its header. Low priority.
+
 ## What the 2026-12-15 scan found and changed
 
 No new disagreement between the Rust and the Lean definitions and no production bug. The baseline default runs on `2c98533032` failed two drivers, both stale property code from the 192-bit rebase, and the scan repaired them with the other generator changes below:
@@ -269,7 +297,7 @@ Each check below was run against a fault seeded in the Rust and then removed. Th
   - `addr` of one run taken twice and the two compared, 2 rows: one address to the runner, and two to the interpreter, which places no frame and gives every `Atom.frameAddr` a fresh one. The front end's header names it: a materialization of an `addr` pointer is a value of its own.
   - A word used before anything wrote it, 2 rows: `hint_log2_ceil` over bits nothing wrote, where the runner's hint reads zeros, and a `mul_range` body that stores into a `StackBuf` its function never wrote, where the runner links the caller's cell to the helper's and the interpreter needs a call's argument as a word. The reference says to write the cells first.
   - A store through a runtime index past its `HeapBuf`, 1 row: the cell it lands on is another's in the runner's memory and nobody's in the interpreter's, which fixes no layout.
-  - A `hint_decompose_digits_exponent` whose exponent is at or past `2^nbits`, or whose runtime start is at or past `g^128`, 7 rows: the runner's hint answers and the interpreter's refuses.
+  - A `hint_decompose_digits_exponent` whose exponent is at or past `2^nbits`, or whose runtime start is at or past `g^128`, 7 rows: the runner's hint answers and the interpreter's refuses (6 above).
   - `keccak_cells` of a heap slice from a runtime start, 7 rows, and `addr` outside a whole right-hand side, 3 rows: both sides take them and the reference does not.
 - **The faults**: five in the front end, each failing the check, which draws nothing and so fails the same way every time. A `hint_limbs` destination of four cells taken (`cells.length ≤ 4`):
 
@@ -295,7 +323,7 @@ Each check below was run against a fault seeded in the Rust and then removed. Th
   ```
 
   And the three faults of the check above: with no cap on a range check's bound, the rows `k = 1073741825` and `k = 4294967296` of the range check are taken by the front end alone; with the base of `b ** 0` left out, the row "a call to the power `0`, the call's assertion failing" holds in the expansion alone; with a power multiplying at the exponent's zero bits, seven rows of a word to a power do.
-- **Is it a bug?** No new disagreement between the compiler and the front end: on 1,775 shapes the only programs one side takes and the other refuses are finding 5's and the hoisting's.
+- **Is it a bug?** No new disagreement between the compiler and the front end: on 1,775 shapes the only programs one side takes and the other refuses are finding 5's and the hoisting's. Of the runs that part, one cause was written nowhere, the interpreter's bounds on the digits hint (6 above).
 
 ## What agreed, and at how many cases
 

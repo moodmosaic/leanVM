@@ -2826,7 +2826,7 @@ def recorded : List (String × (Row → Bool)) :=
     fun row ↦ Front.has row.compiler "follows the function's first call"
       && row.frontEnd == "expands"),
    ("a hint's exponent or start past its bound: the runner finds any logarithm below `2^17`, "
-      ++ "the interpreter none past the bound",
+      ++ "the interpreter none past the bound (FINDINGS.md, 6)",
     fun row ↦ run row "the bytecode holds"
       && (run row "not below g^(2^" || run row "not below g^128")),
    ("a word used before anything wrote it: the runner reads zero or links the cells, and the "
