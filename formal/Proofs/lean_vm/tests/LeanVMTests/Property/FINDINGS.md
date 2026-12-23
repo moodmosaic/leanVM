@@ -8,7 +8,7 @@ The tests are the Lean files of this directory (Lean alone, run by `lake exe lea
 | --- | --- | --- |
 | `lake exe rust-property` | `scripts/rust-property` | fields, multilinear helpers, Keccak, the streamed hasher, the prover's sponge |
 | `lake exe zkdsl-property` | `scripts/zkdsl-property`, `scripts/rust-verifier-cli` | the zkDSL compiler and the prover on generated programs; the Lean and the Rust verifier on their proofs |
-| `lake exe scheme-property` | `scripts/scheme-property` | leanSPHINCS and leanXMSS, the Rust against the statement's, the leanXMSS key pruned at a height of at most 12 |
+| `lake exe scheme-property` | `scripts/scheme-property` | leanSPHINCS and leanXMSS, the Rust against the statement's, the leanXMSS key pruned at a height of at most 12; leanXMSS keys built, saved and loaded from their cache (a state machine) |
 | `lake exe da-property` | `scripts/da-property` | LeanDA's codewords and commitments against the statement's, a cell's opening against its path's climb to the statement's commitment, and a zero cell at a padding row's index |
 | `lake exe agg-property` | `scripts/agg-property` | the aggregation through the public API: which claims a proof verifies for, bad children, altered signatures |
 | `lake exe guest-property` | `scripts/guest-property` | the recursion guest on honest witnesses with one, two or three hint words changed |
@@ -168,6 +168,22 @@ Each check below was run against a fault seeded in the Rust and then removed. Th
       a smaller nonce passes
   ```
 - **Is it a bug?** No: the Rust's nonce is the least in every run.
+
+### leanXMSS keys built and loaded from a cache (`scheme-property`, a state machine)
+
+- **What**: `17e7af99ca` and `ce9d18fe26` gave the signer a cache again: a key's leaf indices and the nodes of one level of its tree (`cache_to_bytes`), from which `from_cache_bytes` loads the key given its seed and its public key. The earlier state machine of the signer went with the earlier cache. This one's model is a key's seed and height. Its commands build a key at a height of 0 to 13 (above 32 is refused), save a key's cache, load one (as it is, or with a byte of the cache, of the seed or of the public key changed, the cache cut or extended, another key's seed and public key, another cache's leaf indices), sign at a leaf, and sign past the last leaf. A load must give a key exactly when the seed, the public key and the cache are one key's own; a loaded key must have that key's leaf indices and public key and sign the bytes every key of that seed and height signs; the statement must verify them; under another key's public key the Rust's verdict must be the statement's; and a leaf past the last must panic as `sign` documents. One sequence in order by default, random sequences under `MADHOUSE=1`.
+- **The fault**: `from_cache_bytes` without its last comparison, of the loaded key's public key with the one given (`crates/lean_xmss/src/scheme.rs`), so that a cache with a changed node loads. The sequence in order failed three times of three, and the random sequences after 12, each shrunk to one load of the first key's cache with the first byte of its node set to zero:
+
+  ```
+  ✗ leanXMSS keys built and loaded from a cache sign alike failed after 1 test and 10 shrinks.
+      forAll [LOAD(cache 0, SchemeProperty.Change.cacheByte 8 0)]
+      first key: seed 0101010101010101010101010101010101010101010101010101010101010101, height 0
+      executed LOAD(cache 0, SchemeProperty.Change.cacheByte 8 0)
+      === failed
+        lhs: "1"
+        rhs: "none"
+  ```
+- **Is it a bug?** No: every changed load was refused, and every loaded key signed as its built one.
 
 ## What agreed, and at how many cases
 

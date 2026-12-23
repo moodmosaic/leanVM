@@ -13,7 +13,11 @@ in the regions a signature is made of. The Rust (`scripts/scheme-property`,
 
 * a signature the Rust made verifies, by the Rust and by the statement's `verify`;
 * on an altered key, message or signature the two verdicts are the same: a signature the Rust
-  accepts and the statement refuses would be a forgery the theorems do not cover.
+  accepts and the statement refuses would be a forgery the theorems do not cover;
+* leanXMSS keys are built at heights up to 13, their caches saved and loaded again, the cache, the
+  seed or the public key changed or not (a state machine, the model a key's seed and height): a
+  load is refused unless the three are a key's own, a loaded key signs the bytes the built one
+  signs, which the statement verifies, and a leaf past a key's last is refused.
 
 The leanXMSS key of the specification hashes all `2^32` one-time keys, so the key here is pruned
 (`LeanXmssExpandedSecretKey::pruned`) at a height `b` of at most 12, drawn anew at each run: its
@@ -22,8 +26,9 @@ is the same for a pruned key.
 
     cargo build --release --manifest-path scripts/scheme-property/Cargo.toml
     lake build scheme-property
-    lake exe scheme-property          # 20 cases of each
+    lake exe scheme-property          # 20 cases of each, and the keys' state machine in order
     lake exe scheme-property scripts/scheme-property/target/release/leanvm-scheme-property 200
+    MADHOUSE=1 lake exe scheme-property   # the state machine in 100 random sequences
 -/
 
 open Hedgehog HashSig LeanVM.Cli
@@ -227,13 +232,301 @@ def xmssVerdicts (rust : Driver) (key : String) (leaves : Leaves) : Property IO 
     classify "verdict false" !verdict
     (← rust.ask ["xverify", hex key, hex message, hex signature]) === toString verdict
 
+/-! ## leanXMSS keys, built and loaded from a cache: a state machine -/
+
+/-- A key the harness holds. -/
+structure Key where
+  /-- Its number in the harness. -/
+  slot : String
+  seed : List ℕ
+  height : ℕ
+  /-- Its public key, in hexadecimal. -/
+  publicKey : String
+
+/-- A cache a key gave, and what the key is of. -/
+structure Cache where
+  bytes : List ℕ
+  seed : List ℕ
+  height : ℕ
+  publicKey : String
+
+/-- The model: the keys built and loaded, and the caches saved. A key is its seed and its height:
+two of the same sign the same bytes, and give the same cache. `first` is the key a sequence
+starts with. -/
+structure Signer where
+  first : List ℕ × ℕ := ([], 0)
+  keys : Array Key := #[]
+  caches : Array Cache := #[]
+
+/-- A key by any number: the keys in turn. -/
+def Signer.key (s : Signer) (i : ℕ) : Option Key := s.keys[i % s.keys.size]?
+
+def Signer.cache (s : Signer) (i : ℕ) : Option Cache := s.caches[i % s.caches.size]?
+
+/-- A number's four bytes, the low one first. -/
+def le32 (n : ℕ) : List ℕ := (List.range 4).map fun k ↦ n / 256 ^ k % 256
+
+/-- A seed: one of two, so that keys share one, or any. -/
+def genSeed : Gen (List ℕ) :=
+  Gen.frequency [(3, (List.replicate 32 ·) <$> Gen.element [1, 2]), (1, gen32)]
+
+/-- A height: under the level the signer stores (10), at it, or above it. -/
+def genHeight : Gen ℕ :=
+  Gen.frequency [(3, Gen.nat (.constant 0 4)), (2, Gen.nat (.constant 5 10)),
+    (2, Gen.nat (.constant 11 13))]
+
+/-- Build the key of a seed pruned at a height (`pruned`): refused above 32. Its leaf indices are
+`0` to `2^height - 1`, and its public key is that of any key of the same seed and height. -/
+structure Build where
+  seed : List ℕ
+  height : ℕ
+
+instance : Command Build Signer Driver IO where
+  apply rust c s := do
+    let answer ← rust.ask ["xbuild", hex c.seed, toString c.height]
+    classify "build: a height above 32, refused" (32 < c.height)
+    classify "build: a height above the stored level" (10 < c.height && c.height ≤ 32)
+    classify "build: a seed and height built before"
+      (s.keys.any fun k ↦ k.seed == c.seed && k.height == c.height)
+    if 32 < c.height then
+      answer === "none"
+      pure s
+    else
+      match answer.splitOn " " with
+      | [slot, publicKey] =>
+        (← rust.ask ["xleaves", slot]) === s!"0 {2 ^ c.height - 1}"
+        for k in s.keys.toList do
+          if k.seed == c.seed && k.height == c.height then publicKey === k.publicKey
+        pure { s with keys := s.keys.push ⟨slot, c.seed, c.height, publicKey⟩ }
+      | _ => failWith s!"no key: {answer}"
+  label c := s!"BUILD(seed {hex c.seed}, height {c.height})"
+  build _ := Build.mk <$> genSeed
+    <*> Gen.frequency [(12, genHeight), (1, Gen.element [33, 64, 2 ^ 32 - 1])]
+
+/-- Save a key's cache (`cache_to_bytes`): its two leaf indices, the low byte first, and the nodes
+of the stored level, 20 bytes each; the same bytes as any key's of the same seed and height. -/
+structure Save where
+  key : ℕ
+
+instance : Command Save Signer Driver IO where
+  check _ _ s := s.keys.size != 0
+  apply rust c s := do
+    match s.key c.key with
+    | none => pure s
+    | some k =>
+      let bytes := unhex (← rust.ask ["xcache", k.slot])
+      bytes.take 8 === le32 0 ++ le32 (2 ^ k.height - 1)
+      bytes.length === 8 + 20 * 2 ^ (k.height - 10)
+      for other in s.caches.toList do
+        if other.seed == k.seed && other.height == k.height then
+          ensure (other.bytes == bytes) "two keys of one seed and height gave two caches"
+      pure { s with caches := s.caches.push ⟨bytes, k.seed, k.height, k.publicKey⟩ }
+  label c := s!"SAVE(key {c.key})"
+  build _ := Save.mk <$> Gen.nat (.constant 0 7)
+
+/-- What a load is given in place of a cache, its key's seed and its key's public key. -/
+inductive Change where
+  /-- The three as they are. -/
+  | nothing
+  /-- A byte of the cache. -/
+  | cacheByte (position byte : ℕ)
+  /-- A byte of the seed. -/
+  | seedByte (position byte : ℕ)
+  /-- A byte of the public key. -/
+  | publicByte (position byte : ℕ)
+  /-- The cache without its last bytes. -/
+  | cut (count : ℕ)
+  /-- The cache with bytes after it. -/
+  | extended (bytes : List ℕ)
+  /-- Another key's seed and public key. -/
+  | otherKey (key : ℕ)
+  /-- Another cache's leaf indices before this one's nodes. -/
+  | otherLeaves (cache : ℕ)
+  deriving Repr
+
+/-- A byte's place: among the first eight, where a cache has its leaf indices, or anywhere. -/
+def genPosition : Gen ℕ := Gen.choice [Gen.nat (.constant 0 7), Gen.nat (.constant 0 400)]
+
+/-- A byte: one a last leaf index is made of, or any. -/
+def genLeafByte : Gen ℕ := Gen.choice [Gen.element [0, 1, 3, 7, 15, 31, 63, 127, 255], genByte]
+
+def genChange : Gen Change :=
+  Gen.choice [pure .nothing, .cacheByte <$> genPosition <*> genLeafByte,
+    .seedByte <$> genPosition <*> genByte, .publicByte <$> genPosition <*> genByte,
+    .cut <$> Gen.element [1, 8, 19, 20, 21, 28], .extended <$> Gen.list (.constant 1 20) genByte,
+    .otherKey <$> Gen.nat (.constant 0 7), .otherLeaves <$> Gen.nat (.constant 0 7)]
+
+/-- Load a key from a seed, a public key and a cache (`from_cache_bytes`). It loads when the three
+are a key's own, and then it is that key: its leaf indices and its public key. Anything else is
+refused: the cache's leaf indices and node count must be the height's, and the root over its
+nodes the public key's. -/
+structure Load where
+  cache : ℕ
+  change : Change
+
+instance : Command Load Signer Driver IO where
+  check _ _ s := s.caches.size != 0
+  apply rust c s := do
+    match s.cache c.cache with
+    | none => pure s
+    | some cache =>
+      let (seed, publicKey, bytes) : List ℕ × String × List ℕ := match c.change with
+        | .nothing => (cache.seed, cache.publicKey, cache.bytes)
+        | .cacheByte position byte =>
+          (cache.seed, cache.publicKey, cache.bytes.set (position % cache.bytes.length) byte)
+        | .seedByte position byte =>
+          (cache.seed.set (position % 32) byte, cache.publicKey, cache.bytes)
+        | .publicByte position byte =>
+          (cache.seed, hex ((unhex cache.publicKey).set (position % 40) byte), cache.bytes)
+        | .cut count => (cache.seed, cache.publicKey, cache.bytes.take (cache.bytes.length - count))
+        | .extended more => (cache.seed, cache.publicKey, cache.bytes ++ more)
+        | .otherKey key =>
+          match s.key key with
+          | some other => (other.seed, other.publicKey, cache.bytes)
+          | none => (cache.seed, cache.publicKey, cache.bytes)
+        | .otherLeaves other =>
+          match s.cache other with
+          | some other => (cache.seed, cache.publicKey, other.bytes.take 8 ++ cache.bytes.drop 8)
+          | none => (cache.seed, cache.publicKey, cache.bytes)
+      let own := seed == cache.seed && publicKey == cache.publicKey && bytes == cache.bytes
+      classify "load: a key's own seed, public key and cache" own
+      classify "load: a cache changed" (bytes != cache.bytes)
+      classify "load: a cache's leaf indices changed" (bytes.take 8 != cache.bytes.take 8)
+      classify "load: another seed" (seed != cache.seed)
+      classify "load: another public key" (publicKey != cache.publicKey)
+      classify "load: a cache of a height above the stored level" (10 < cache.height)
+      let answer ← rust.ask ["xload", hex seed, publicKey, hex bytes]
+      if own then
+        ensure (answer != "none") "a key's own cache was refused"
+        (← rust.ask ["xleaves", answer]) === s!"0 {2 ^ cache.height - 1}"
+        (← rust.ask ["xpublic", answer]) === cache.publicKey
+        pure { s with keys := s.keys.push ⟨answer, cache.seed, cache.height, cache.publicKey⟩ }
+      else
+        answer === "none"
+        pure s
+  label c := s!"LOAD(cache {c.cache}, {repr c.change})"
+  build _ := Load.mk <$> Gen.nat (.constant 0 7) <*> genChange
+
+/-- Which leaf a signature is asked at. -/
+inductive Leaf where
+  | first
+  | last
+  /-- The first stored node's last leaf, or the one after it; a shorter key's last leaf. -/
+  | edge (after : Bool)
+  | any (n : ℕ)
+  deriving Repr
+
+def Leaf.index (leaf : Leaf) (last : ℕ) : ℕ :=
+  match leaf with
+  | .first => 0
+  | .last => last
+  | .edge after => min last (if after then 2 ^ 10 else 2 ^ 10 - 1)
+  | .any n => n % (last + 1)
+
+def genLeafOf : Gen Leaf :=
+  Gen.frequency [(1, pure .first), (1, pure .last), (1, .edge <$> Gen.bool),
+    (3, .any <$> Gen.nat (.constant 0 (2 ^ 13 - 1)))]
+
+/-- Sign at a leaf of a key. The signature is at that leaf, it verifies by the Rust and by the
+statement, every key of the same seed and height signs the same bytes, built or loaded, and under
+another key's public key the two verdicts are the same: true when the public key is the same. -/
+structure Sign where
+  key : ℕ
+  message : List ℕ
+  leaf : Leaf
+  under : ℕ
+
+instance : Command Sign Signer Driver IO where
+  check _ _ s := s.keys.size != 0
+  apply rust c s := do
+    match s.key c.key with
+    | none => pure s
+    | some k =>
+      let leaf := c.leaf.index (2 ^ k.height - 1)
+      let twins := s.keys.toList.filter fun other ↦
+        other.slot != k.slot && other.seed == k.seed && other.height == k.height
+      classify "sign: at a leaf under a later stored node" (2 ^ 10 ≤ leaf)
+      classify "sign: by a key with a twin, built or loaded" !twins.isEmpty
+      let signature ← rust.ask ["xsignat", k.slot, hex c.message, toString leaf]
+      (unhex signature).take 4 === (le32 leaf).reverse
+      (← rust.ask ["xverify", k.publicKey, hex c.message, signature]) === "true"
+      ensure (xmssVerdict (unhex k.publicKey) c.message (unhex signature))
+        "the statement refuses the Rust's signature"
+      for twin in twins do
+        (← rust.ask ["xsignat", twin.slot, hex c.message, toString leaf]) === signature
+      match s.key c.under with
+      | none => pure ()
+      | some other =>
+        let verdict := xmssVerdict (unhex other.publicKey) c.message (unhex signature)
+        classify "sign: verified under another public key" (other.publicKey != k.publicKey)
+        (← rust.ask ["xverify", other.publicKey, hex c.message, signature]) === toString verdict
+        verdict === (other.publicKey == k.publicKey)
+      pure s
+  label c := s!"SIGN(key {c.key}, {repr c.leaf}, message {hex c.message}, under {c.under})"
+  build _ := Sign.mk <$> Gen.nat (.constant 0 7) <*> genMessage <*> genLeafOf
+    <*> Gen.nat (.constant 0 7)
+
+/-- Sign at a leaf index past a key's last: `sign` panics, and says so. -/
+structure SignOutside where
+  key : ℕ
+  message : List ℕ
+  /-- How far past the last leaf: the next index, or further. -/
+  past : ℕ
+
+instance : Command SignOutside Signer Driver IO where
+  check _ _ s := s.keys.size != 0
+  apply rust c s := do
+    match s.key c.key with
+    | none => pure s
+    | some k =>
+      let leaf := min (2 ^ 32 - 1) (2 ^ k.height + c.past)
+      classify "sign outside: the index after the last" (c.past == 0)
+      (← rust.ask ["xsignat", k.slot, hex c.message, toString leaf])
+        === s!"panic leaf index {leaf} is outside the pruned key's range"
+      pure s
+  label c := s!"SIGN-OUTSIDE(key {c.key}, past {c.past}, message {hex c.message})"
+  build _ := SignOutside.mk <$> Gen.nat (.constant 0 7) <*> genMessage
+    <*> Gen.frequency [(2, pure 0), (1, Gen.nat (.exponential 1 (2 ^ 32)))]
+
+/-- A load of a cache with one kind of change. -/
+def load (change : Gen Change) (rust : Driver) (_ : Signer) : Gen (CommandWrapper Signer IO) :=
+  Command.wrap rust <$> (Load.mk <$> Gen.nat (.constant 0 7) <*> change)
+
+/-- The scenario. A sequence starts with a key built and its cache saved; then, in the order
+given, each kind of load (a changed byte of the cache among its leaf indices and in its first
+node), signatures by built and loaded keys, and more keys; in madhouse mode, random sequences of
+these. -/
+def signer (mode : Mode) (rust : Driver) : Property IO :=
+  scenarioFrom ((fun seed height ↦ { first := (seed, height) }) <$> genSeed <*> genHeight) mode
+    rust
+    [load (pure .nothing), Command.gen Sign, Command.gen SignOutside,
+      load (.cacheByte <$> Gen.nat (.constant 0 7) <*> genLeafByte),
+      load (.cacheByte <$> Gen.nat (.constant 8 27) <*> genByte),
+      load (.seedByte <$> genPosition <*> genByte),
+      load (.publicByte <$> genPosition <*> genByte),
+      load (.cut <$> Gen.element [1, 8, 19, 20, 21, 28]),
+      load (.extended <$> Gen.list (.constant 1 20) genByte),
+      Command.gen Build, Command.gen Save, Command.gen Build, Command.gen Save,
+      load (.otherKey <$> Gen.nat (.constant 0 7)), load (.otherLeaves <$> Gen.nat (.constant 0 7)),
+      Command.gen Load, Command.gen Sign, Command.gen Sign, Command.gen SignOutside]
+    (range := .linear 1 20)
+    (setup := fun s ↦ do
+      (← rust.ask ["xreset"]) === "ok"
+      annotate s!"first key: seed {hex s.first.1}, height {s.first.2}"
+      let s ← Command.apply rust (Build.mk s.first.1 s.first.2) s
+      Command.apply rust (Save.mk 0) s)
+
 end SchemeProperty
 
-/-- The driver: the Rust binary's path may be given, and after it the number of cases of each. -/
+/-- The driver: the Rust binary's path may be given, and after it the number of cases of each.
+`MADHOUSE=1` selects random sequences of the leanXMSS keys' state machine, 100 unless a number is
+given, in place of its one sequence in order. -/
 def main (args : List String) : IO UInt32 := do
   let path := args.head?.getD "scripts/scheme-property/target/release/leanvm-scheme-property"
   let rust ← SchemeProperty.Driver.start path
   let count := (args[1]?.bind String.toNat?).getD 20
+  let mode ← Mode.fromEnv
+  let sequences := if mode == .madhouse then (args[1]?.bind String.toNat?).getD 100 else 1
   let seed ← Gen.sample SchemeProperty.gen32
   let leaves ← Gen.sample SchemeProperty.genLeaves
   let key ← rust.send ["xkeygen", SchemeProperty.hex seed, toString leaves.height]
@@ -246,6 +539,8 @@ def main (args : List String) : IO UInt32 := do
     ("leanXMSS signs what verifies",
       (SchemeProperty.xmssSigns rust key leaves).withTests count),
     ("leanXMSS verdicts on altered inputs",
-      ((SchemeProperty.xmssVerdicts rust key leaves).withTests count).withCoverFrom 20)]
+      ((SchemeProperty.xmssVerdicts rust key leaves).withTests count).withCoverFrom 20),
+    ("leanXMSS keys built and loaded from a cache sign alike",
+      (SchemeProperty.signer mode rust).withTests sequences)]
     (select := select)
   return if ok then 0 else 1
