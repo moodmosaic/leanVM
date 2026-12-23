@@ -9,34 +9,30 @@
 //!
 //!     caps                        the kernel arms compiled into this binary
 //!     x8mul a.. b..  x8sum a.. b..  x8mix c.. k..  x8ie a.. b..  x8de a.. b..
-//!                              the experimental tree's x8, coefficient layout
+//!                              the prover's x8, coefficient layout
 //!     p8mul a.. b..  p8sum a.. b..  p8lanes a.. b..  p8eo a.. b..
 //!     p8base c.. k.. p8bspl c k..  p8xor t.. v..  p8fp a.. b.. t
 //!     p8fl v.. t     p8mt a.. b.. c.. d..  p8ml a.. b..
-//!                              the experimental tree's f192x8, plane layout
+//!                              the prover's f192x8, plane layout
 //!     bfold w.. r..   sixty-four `E` weights, `r..` rows of eight bytes, up to 64
 //!     bcols w.. c..   sixty-four `E` weights, sixty-four rows as eight byte columns
-//!                              the experimental tree's bit folds
-//!     s8mul a.. b..  s8sum a.. b..  s8base c.. k..  (the stable tree's lanes)
-//!     clmul p.. q..   wide p.. q..  mwide p q       carry-less products of words
-//!     mapb i.. x..    mapf i.. x..  tbits x..       the byte operations
-//!     twords r..      tbytes r..
+//!                              the prover's bit folds
+//!     mwide p q       the carry-less product of two words
+//!     tbits x..       the bit transpose of eight words
 //!
 //! `a..`, `b..`, `c..`, `d..` and `v..` are eight `E` words, twenty-four limbs; `t..` three
-//! limbs; `k..`, `i..` and `r..` (mapb) `K` words or bytes, one limb each; `p..`, `q..`,
-//! `w..`, `w..` (bfold, bcols) and `x..` as the line says. Results are space-separated
-//! limbs, in the line's element order. A panic is printed as `panic <message>`.
+//! limbs; `k..` `K` words, one limb each; `w..` (bfold, bcols) and `x..` as the line says.
+//! Results are space-separated limbs, in the line's element order. A panic is printed as
+//! `panic <message>`.
 
 use std::io::{BufRead, Write};
 use std::mem::MaybeUninit;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use experimental_primitives::bit_fold::BitFold;
-use experimental_primitives::field::f192x8 as pf;
-use experimental_primitives::field::x8 as xf;
-use experimental_primitives::field::{F64 as XK, F192 as XE};
-use stable_primitives::field::lanes as sl;
-use stable_primitives::field::{F64 as SK, F192 as SE};
+use primitives::bit_fold::BitFold;
+use primitives::field::f192x8 as pf;
+use primitives::field::x8 as xf;
+use primitives::field::{F64 as XK, F192 as XE};
 
 /// One command's answer, or its panic.
 fn run(line: &str) -> String {
@@ -57,13 +53,13 @@ fn dispatch(words: &[String]) -> String {
     let (cmd, rest) = words.split_first().expect("a command has a word");
     match cmd.as_str() {
         "caps" => caps(),
-        // The experimental x8, coefficient layout.
+        // The x8, coefficient layout.
         "x8mul" => e8s(x8mul(rest)),
         "x8sum" => e2(x8sum(rest)),
         "x8mix" => e8s(x8mix(rest)),
         "x8ie" => e16s(x8ie(rest)),
         "x8de" => e16s(x8de(rest)),
-        // The experimental f128x8, plane layout.
+        // The f192x8, plane layout.
         "p8mul" => e8s(p8mul(rest)),
         "p8sum" => e2(p8sum(rest)),
         "p8lanes" => e8s(p8lanes(rest)),
@@ -75,23 +71,13 @@ fn dispatch(words: &[String]) -> String {
         "p8fl" => e8s(p8fl(rest)),
         "p8mt" => e4(p8mt(rest)),
         "p8ml" => e2(p8ml(rest)),
-        // The experimental bit folds.
+        // The bit folds.
         "bfold" => bfold(rest),
         "bcols" => bcols(rest),
-        // The stable lanes.
-        "s8mul" => e8s(s8mul(rest)),
-        "s8sum" => e2(s8sum(rest)),
-        "s8base" => e8s(s8base(rest)),
-        // Carry-less products of words.
-        "clmul" => w8(clmul(rest)),
-        "wide" => w2(wide(rest)),
+        // The carry-less product of two words.
         "mwide" => w4(mwide(rest)),
-        // The byte operations.
-        "mapb" => w8(mapb(rest)),
-        "mapf" => w32(mapf(rest)),
+        // The bit transpose.
         "tbits" => w8(tbits(rest)),
-        "twords" => w64(twords(rest)),
-        "tbytes" => w128(tbytes(rest)),
         _ => return "error unknown command".into(),
     }
 }
@@ -176,45 +162,23 @@ fn expect_end(rest: &[String], i: &mut usize) -> Result<(), String> {
     }
 }
 
-/// The three limbs of an `E` word, either tree's.
-trait Limbs {
-    fn limbs(&self) -> (u64, u64, u64);
+fn e2(x: XE) -> String {
+    e_words([x])
 }
-impl Limbs for XE {
-    fn limbs(&self) -> (u64, u64, u64) {
-        (self.c0, self.c1, self.c2)
-    }
-}
-impl Limbs for SE {
-    fn limbs(&self) -> (u64, u64, u64) {
-        (self.c0, self.c1, self.c2)
-    }
-}
-
-fn e2<T: Limbs>(x: T) -> String {
-    let (a, b, c) = x.limbs();
-    format!("{a} {b} {c}")
-}
-fn e4<T: Limbs>(x: [T; 2]) -> String {
+fn e4(x: [XE; 2]) -> String {
     e_words(x)
 }
-fn e8s<T: Limbs>(x: [T; 8]) -> String {
+fn e8s(x: [XE; 8]) -> String {
     e_words(x)
 }
-fn e16s<T: Limbs>(x: [T; 16]) -> String {
+fn e16s(x: [XE; 16]) -> String {
     e_words(x)
 }
-fn e_words<T: Limbs>(x: impl IntoIterator<Item = T>) -> String {
+fn e_words(x: impl IntoIterator<Item = XE>) -> String {
     x.into_iter()
-        .map(|x| {
-            let (a, b, c) = x.limbs();
-            format!("{a} {b} {c}")
-        })
+        .map(|x| format!("{} {} {}", x.c0, x.c1, x.c2))
         .collect::<Vec<_>>()
         .join(" ")
-}
-fn w2(x: u128) -> String {
-    format!("{} {}", (x & u128::from(u64::MAX)) as u64, (x >> 64) as u64)
 }
 fn w4(x: [u64; 2]) -> String {
     format!("{} {}", x[0], x[1])
@@ -222,18 +186,9 @@ fn w4(x: [u64; 2]) -> String {
 fn w8(x: [u64; 8]) -> String {
     x.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")
 }
-fn w32(x: [u64; 32]) -> String {
-    x.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")
-}
-fn w64(x: [u64; 64]) -> String {
-    x.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")
-}
-fn w128(x: [u64; 128]) -> String {
-    x.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")
-}
 
 // ---------------------------------------------------------------------------
-// The experimental x8, coefficient layout
+// The x8, coefficient layout
 // ---------------------------------------------------------------------------
 
 fn x8mul(rest: &[String]) -> [XE; 8] {
@@ -290,7 +245,7 @@ fn x8de(rest: &[String]) -> [XE; 16] {
 }
 
 // ---------------------------------------------------------------------------
-// The experimental f128x8, plane layout
+// The f192x8, plane layout
 // ---------------------------------------------------------------------------
 
 fn p8mul(rest: &[String]) -> [XE; 8] {
@@ -399,14 +354,14 @@ fn p8ml(rest: &[String]) -> XE {
     pf::msg_lone8_ext(&a, &b).reduce()
 }
 
-/// Three limbs as one experimental `E`.
+/// Three limbs as one `E`.
 fn e2p(rest: &[String], i: &mut usize) -> XE {
     let w = limbs(rest, i, 3).unwrap();
     XE::new(w[0], w[1], w[2])
 }
 
 // ---------------------------------------------------------------------------
-// The experimental bit folds
+// The bit folds
 // ---------------------------------------------------------------------------
 
 /// Sixty-four weights from the line, the fold's smallest row.
@@ -475,58 +430,8 @@ fn bcols(rest: &[String]) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// The stable lanes
+// The carry-less product of two words
 // ---------------------------------------------------------------------------
-
-fn s8mul(rest: &[String]) -> [SE; 8] {
-    let mut i = 0;
-    let a = e8(rest, &mut i, SE::new).unwrap();
-    let b = e8(rest, &mut i, SE::new).unwrap();
-    expect_end(rest, &mut i).unwrap();
-    (sl::F192x8::load(&a) * sl::F192x8::load(&b)).to_array()
-}
-
-fn s8sum(rest: &[String]) -> SE {
-    let mut i = 0;
-    let a = e8(rest, &mut i, SE::new).unwrap();
-    let b = e8(rest, &mut i, SE::new).unwrap();
-    expect_end(rest, &mut i).unwrap();
-    sl::F192x8::load(&a)
-        .mul_unreduced(sl::F192x8::load(&b))
-        .sum()
-}
-
-fn s8base(rest: &[String]) -> [SE; 8] {
-    let mut i = 0;
-    let c = e8(rest, &mut i, SE::new).unwrap();
-    let k = w8u(rest, &mut i).unwrap();
-    expect_end(rest, &mut i).unwrap();
-    sl::F192x8::load(&c)
-        .mul_base(sl::F64x8::load(&k.map(SK)))
-        .to_array()
-}
-
-// ---------------------------------------------------------------------------
-// Carry-less products of words
-// ---------------------------------------------------------------------------
-
-/// The low halves of eight 128-bit products.
-fn clmul(rest: &[String]) -> [u64; 8] {
-    let mut i = 0;
-    let p = w8u(rest, &mut i).unwrap();
-    let q = w8u(rest, &mut i).unwrap();
-    expect_end(rest, &mut i).unwrap();
-    sl::clmul8_low(p, q)
-}
-
-/// The sum of eight 128-bit products, as low then high.
-fn wide(rest: &[String]) -> u128 {
-    let mut i = 0;
-    let p = w8u(rest, &mut i).unwrap();
-    let q = w8u(rest, &mut i).unwrap();
-    expect_end(rest, &mut i).unwrap();
-    sl::Wide8::mul(p, q).sum()
-}
 
 /// One 128-bit product, as low then high.
 fn mwide(rest: &[String]) -> [u64; 2] {
@@ -534,73 +439,23 @@ fn mwide(rest: &[String]) -> [u64; 2] {
     let p = limbs(rest, &mut i, 1).unwrap()[0];
     let q = limbs(rest, &mut i, 1).unwrap()[0];
     expect_end(rest, &mut i).unwrap();
-    let x = sl::mul_wide(p, q);
+    let x = primitives::field::gf2_64::mul_wide(p, q);
     [x as u64, (x >> 64) as u64]
 }
 
 // ---------------------------------------------------------------------------
-// The byte operations
+// The bit transpose
 // ---------------------------------------------------------------------------
 
-/// Every byte of `x..` through the map of images `i..` (eight bytes).
-fn mapb(rest: &[String]) -> [u64; 8] {
-    let mut i = 0;
-    let images = w8u(rest, &mut i).unwrap().map(|b| b as u8);
-    let x = w8u(rest, &mut i).unwrap();
-    expect_end(rest, &mut i).unwrap();
-    sl::map_bytes(&sl::ByteMap::new(images), x)
-}
-
-/// Every 16-bit field of `x..` through the map of images `i..` (sixteen words), four
-/// planes of eight words.
-fn mapf(rest: &[String]) -> [u64; 32] {
-    let mut i = 0;
-    let images = limbs(rest, &mut i, 16).unwrap();
-    let images = core::array::from_fn(|k| images[k] as u32);
-    let x = w8u(rest, &mut i).unwrap();
-    expect_end(rest, &mut i).unwrap();
-    let planes = sl::map_fields(&sl::Linear16::new(images), x);
-    let mut out = [0u64; 32];
-    for (p, plane) in planes.iter().enumerate() {
-        out[p * 8..p * 8 + 8].copy_from_slice(plane);
-    }
-    out
-}
-
-/// The bit transpose of eight words.
+/// The bit transpose of eight words, as their sixty-four little-endian bytes.
 fn tbits(rest: &[String]) -> [u64; 8] {
     let mut i = 0;
     let x = w8u(rest, &mut i).unwrap();
     expect_end(rest, &mut i).unwrap();
-    sl::transpose_bits(x)
-}
-
-/// The word transpose of eight rows of eight words.
-fn twords(rest: &[String]) -> [u64; 64] {
-    let mut i = 0;
-    let rows: [[u64; 8]; 8] = core::array::from_fn(|_| w8u(rest, &mut i).unwrap());
-    expect_end(rest, &mut i).unwrap();
-    let t = sl::transpose_words(&rows);
-    let mut out = [0u64; 64];
-    for (r, row) in t.iter().enumerate() {
-        out[r * 8..r * 8 + 8].copy_from_slice(row);
-    }
-    out
-}
-
-/// The byte transpose of sixteen rows of eight words, sixty-four 128-bit words: word `n`
-/// holds the sixteen bytes of its column, byte `b` at `8 * b`, each word as low then high.
-fn tbytes(rest: &[String]) -> [u64; 128] {
-    let mut i = 0;
-    let rows: [[u64; 8]; 16] = core::array::from_fn(|_| w8u(rest, &mut i).unwrap());
-    expect_end(rest, &mut i).unwrap();
-    let t = sl::transpose_bytes(&rows);
-    let mut out = [0u64; 128];
-    for (n, w) in t.iter().enumerate() {
-        out[2 * n] = *w as u64;
-        out[2 * n + 1] = (*w >> 64) as u64;
-    }
-    out
+    let input: [u8; 64] = core::array::from_fn(|n| x[n / 8].to_le_bytes()[n % 8]);
+    let mut output = [0u8; 64];
+    primitives::bits::bit_transpose_64bytes(&input, &mut output);
+    core::array::from_fn(|w| u64::from_le_bytes(output[8 * w..8 * w + 8].try_into().unwrap()))
 }
 
 fn main() {

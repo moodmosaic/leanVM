@@ -3,31 +3,6 @@
 version = 4
 
 [[package]]
-name = "experimental_parallel"
-version = "0.1.0"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "experimental_primitives"
-version = "0.1.0"
-dependencies = [
- "experimental_parallel",
- "fiat_shamir_prover",
- "keccak256",
- "verifier",
-]
-
-[[package]]
-name = "fiat_shamir_prover"
-version = "0.1.0"
-dependencies = [
- "keccak256",
- "verifier",
-]
-
-[[package]]
 name = "keccak256"
 version = "0.1.0"
 
@@ -35,27 +10,28 @@ version = "0.1.0"
 name = "leanvm-kernel-property"
 version = "0.0.0"
 dependencies = [
- "experimental_primitives",
- "stable_primitives",
+ "primitives",
 ]
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.186"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "68ab91017fe16c622486840e4c83c9a37afeff978bd239b5293d61ece587de66"
 
 [[package]]
-name = "stable_parallel"
-version = "0.1.0"
-
-[[package]]
-name = "stable_primitives"
+name = "parallel"
 version = "0.1.0"
 dependencies = [
- "fiat_shamir_prover",
+ "libc",
+]
+
+[[package]]
+name = "primitives"
+version = "0.1.0"
+dependencies = [
  "keccak256",
- "stable_parallel",
+ "parallel",
  "verifier",
 ]
 
