@@ -135,13 +135,12 @@ impl Session {
 }
 
 impl Session {
-    /// Signer `k`'s key, pruned to the leaf indices a message's number can be: the specification's
+    /// Signer `k`'s key, pruned at `b = 8`, the leaf indices a message's number can be: the full
     /// key (`lean_xmss::key_gen`) hashes all `2^32` one-time keys.
     fn xmss_key(&mut self, k: u8) -> &(lean_xmss::LeanXmssExpandedSecretKey, lean_xmss::LeanXmssPublicKey) {
         self.xmss.entry(k).or_insert_with(|| {
             let seed = [k; lean_xmss::SECRET_KEY_LEN];
-            let secret = lean_xmss::LeanXmssExpandedSecretKey::pruned(&seed, 0..=u8::MAX.into())
-                .expect("a range that is not empty");
+            let secret = lean_xmss::LeanXmssExpandedSecretKey::pruned(&seed, 8).expect("a height of at most 32");
             let public = secret.public_key();
             (secret, public)
         })
