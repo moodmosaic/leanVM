@@ -152,6 +152,23 @@ Each check below was run against a fault seeded in the Rust and then removed. Th
   ```
 - **Is it a bug?** No: the Rust has the bound.
 
+### A grind searched on the pool (`rust-property`)
+
+- **What**: `FiatShamirState::grind` searches fewer than ten bits in order, and ten or more on the thread pool: in windows of batches of 64 nonces, taking the first window that holds a nonce and its first such batch. The sponge's state machine ground at most 6 bits, so only the search in order ran. Its sequences now also grind 10 to 12 bits, less often, and the nonce must be the least whose proof of work the statement's sponge accepts (`absorbNonce`).
+- **The fault**: the search taking a window's last batch with a nonce in place of its first (`crates/prover/fiat_shamir_prover/src/lib.rs`, `(0..window).rev().find` for `parallel::find_first`). Two default runs failed, after 31 and after 12 sequences, the second shrunk to:
+
+  ```
+  ✗ the prover's sponge failed after 12 tests and 45 shrinks.
+      forAll ({ iv := [492888224421751429, 92, 80, 3],
+                publicInput := [57, 0, 16016396738496105952, 7404941441354388930],
+                ground := false },
+              [RustProperty.Asking.observe 3 0 2,
+               RustProperty.Asking.observe 11814660670004400779 0 3,
+               RustProperty.Asking.grind 12])
+      a smaller nonce passes
+  ```
+- **Is it a bug?** No: the Rust's nonce is the least in every run.
+
 ## What agreed, and at how many cases
 
 No disagreement, at these counts on `b55aa8f1cd` (2026-12-11, x86-64 with AVX-512). Before the rebase the checks ran at counts of this order, up to 10,000 zkDSL programs (2026-11-17 and 2026-11-18).
@@ -184,7 +201,7 @@ On `9c35d83920` with the suite ported (2026-12-23, the same machine), all eight 
 - A direct differential of `pcs` and `keccak_gkr` at unusual depths and batches (4 above).
 - The `x4` arm: it needs AVX2 without AVX-512, and this machine compiles the AVX-512 arms. The alternate build of 2026-12-15 exercised its `p8-avx2` path, and `kernel-property`'s first check pins the default arms so a run on another CPU says so. The kernel harness itself needs AVX-512: it names `x8`, so it is built from inside the repository, where `.cargo/config.toml` asks for the native CPU.
 - A second prover. `zkdsl-property` compared two trees' proofs byte for byte; with one tree, a proof is checked by the two verifiers and by the words it publishes. The statement's own prover (`Spec/Prover`, `leanvm-prove`) is not set beside the Rust's on generated programs.
-- The pool's search in `grind`: the sponge's state machine grinds at most 6 bits, `grind` searches on the thread pool from 10, and the deployed queries grind 17.
+- A grind of the deployed size: the sponge's state machine grinds up to 12 bits, on the thread pool from 10, and the deployed queries grind 17.
 - LeanDA's opening against a statement, which has none (above): the climb is the driver's.
 - A malicious prover. The drivers alter proofs, signatures and hints that an honest run produced; they do not forge transcript messages, edit the committed witness, or build a prover that skips `cpu::execute`. The `fuzzing` branch does.
 - A bytecode table built from scratch or with a changed length: the drivers reach the verifiers with programs the compiler made, altered by one or more bytes (`zkdsl-property`), not with an independently generated table.
