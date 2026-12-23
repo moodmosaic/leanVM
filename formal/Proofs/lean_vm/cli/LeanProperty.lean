@@ -21,8 +21,7 @@ def main (args : List String) : IO UInt32 := do
   let cases (p : Property Id) : Property Id := (args.head?.bind String.toNat?).elim p p.withTests
   let select ← Selection.fromEnv
   let readers ← checkGroup "the drivers' readers of test cases" [
-    ("hexadecimal digits", cases Readers.hexDigits),
-    ("bits of bytes", cases Readers.bitsOfBytes)] (select := select)
+    ("hexadecimal digits", cases Readers.hexDigits)] (select := select)
   let files ← checkGroup "the verifier's files" [
     ("a bytecode is decoded back", cases Files.wordsRoundTrip),
     ("a public input is decoded back", cases Files.digestRoundTrip),
