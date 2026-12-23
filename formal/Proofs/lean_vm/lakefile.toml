@@ -194,7 +194,7 @@ name = "rust-property"
 root = "RustProperty"
 srcDir = "cli"
 
-# The zkDSL compiler and both provers on generated programs, their published words predicted with
+# The zkDSL compiler and the prover on generated programs, their published words predicted with
 # the Lean field (cli/ZkdslProperty.lean): run after the cargo build of scripts/zkdsl-property; not
 # a default target.
 [[lean_exe]]
@@ -234,10 +234,9 @@ name = "guest-property"
 root = "GuestProperty"
 srcDir = "cli"
 
-# The vector kernels (the experimental x8 and f128x8, the bit folds, the stable lanes, the word
-# products, the byte operations) against the Lean definitions on generated inputs
-# (cli/KernelProperty.lean): run after the cargo build of scripts/kernel-property; not a default
-# target.
+# The vector kernels (x8 and f192x8, the bit folds, the carry-less word product, the bit transpose)
+# against the Lean definitions on generated inputs (cli/KernelProperty.lean): run after the cargo
+# build of scripts/kernel-property; not a default target.
 [[lean_exe]]
 name = "kernel-property"
 root = "KernelProperty"

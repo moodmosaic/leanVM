@@ -3,7 +3,7 @@ import LeanVMTests.Property.Gen
 /-!
 # The duplex sponge against a model of its queue
 
-The Fiat-Shamir sponge (`Statement/Verifier/Transcript.lean`) queues up to four scalars, permutes
+The Fiat-Shamir sponge (`Spec/Verifier/Transcript.lean`) queues up to four scalars, permutes
 when a fifth arrives or a challenge is squeezed, and after a grind keeps a challenge for the next
 squeeze. The model here knows none of the lanes: it counts the scalars waiting, the permutations
 made, and whether a ground challenge waits. Random sequences of the sponge's operations are run on
