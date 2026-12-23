@@ -1,15 +1,14 @@
 import Hedgehog
-import Statement.Verifier.Multilinear
-import Statement.Verifier.Transcript
+import LeanVM.Prover.Fast.Verifier
 
 /-!
 # The Rust primitives against the Lean definitions, on generated inputs
 
-The Lean definitions of the fields, of Keccak and of the Fiat-Shamir sponge (`Statement/`) are what
-the theorems are about. The Rust has each of them several times: the field in the verifier and in
-both prover trees, with batched and vector kernels in the experimental one; Keccak-f[1600] one state
-at a time and many; Keccak-256 at once, batched and streamed; the sponge in the verifier and, written
-differently, in the prover. This driver runs the Rust ones (`scripts/rust-property`,
+The Lean definitions of the fields, of Keccak and of the Fiat-Shamir sponge (`Spec/`) are what the
+theorems are about. The Rust has each of them several times: the field in the verifier and in the
+prover, with batched and vector kernels there; Keccak-f[1600] one state at a time and many;
+Keccak-256 at once, batched and streamed; the sponge in the verifier and, written differently, in
+the prover. This driver runs the Rust ones (`scripts/rust-property`,
 `leanvm-rust-property`, one command per line) on inputs it generates and requires the Lean
 definition's answer of each, and it shrinks a disagreement to a small input (lean-hedgehog).
 
@@ -110,10 +109,10 @@ def genBytes (most : Nat := 300) : Gen (List UInt8) := do
 def power {α : Type} [Mul α] (one x : α) (n : Nat) : α :=
   (List.range (n.log2 + 1)).foldr (fun i acc ↦ if n.testBit i then acc * acc * x else acc * acc) one
 
-/-- The implementations of the field: the verifier's, the stable prover's, the experimental one's. -/
-def implementations : List String := ["v", "s", "x"]
+/-- The implementations of the field: the verifier's and the prover's. -/
+def implementations : List String := ["v", "p"]
 
-/-- `K`: product, square and inverse in each implementation, and powers in the provers'. -/
+/-- `K`: product, square and inverse in each implementation, and powers in the prover's. -/
 def fieldK (rust : Driver) : Property IO := propertyM do
   let a ← forAllWith kWord genK
   let b ← forAllWith kWord genK
@@ -128,9 +127,7 @@ def fieldK (rust : Driver) : Property IO := propertyM do
       (← rust.ask ["kmul", imp, kWord a, kWord b]) === kWord (a * b)
       (← rust.ask ["ksq", imp, kWord a]) === kWord (a * a)
       (← rust.ask ["kinv", imp, kWord a]) === kWord a⁻¹
-    for imp in ["s", "x"] do
-      annotate s!"implementation {imp}"
-      (← rust.ask ["kpow", imp, kWord a, lane n]) === kWord (power 1 a n.toNat)
+    (← rust.ask ["kpow", "p", kWord a, lane n]) === kWord (power 1 a n.toNat)
 
 /-- `E`: product, square, inverse and product by a `K` word in each implementation, and the
 verifier's powers. -/
@@ -154,7 +151,7 @@ def fieldE (rust : Driver) : Property IO := propertyM do
       (← rust.ask (["emulk", imp] ++ eWords x ++ [kWord k])) === line (x * ofK k)
     (← rust.ask (["epow"] ++ eWords x ++ [lane n])) === line (power 1 x n.toNat)
 
-/-- The experimental tree's two and four products at once are the products. -/
+/-- The prover's two and four products at once are the products. -/
 def fieldBatches (rust : Driver) : Property IO := propertyM do
   let xs ← forAllWith (reprStr ∘ List.map eWords) (Gen.list (.singleton 4) genE)
   let ys ← forAllWith (reprStr ∘ List.map eWords) (Gen.list (.singleton 4) genE)
@@ -168,10 +165,7 @@ def fieldBatches (rust : Driver) : Property IO := propertyM do
     (← rust.ask (["emul2"] ++ (xs.take 2).flatMap eWords ++ (ys.take 2).flatMap eWords))
       === line (products.take 2)
 
-/-! ## The multilinear helpers of the two prover trees -/
-
-/-- The prover trees: the stable one and the experimental one. -/
-def trees : List String := ["s", "x"]
+/-! ## The prover's multilinear helpers -/
 
 /-- Scalars on a line. -/
 def scalars (zs : List E) : String := " ".intercalate (zs.flatMap eWords)
@@ -193,13 +187,11 @@ def equalityAndPolynomials (rust : Driver) : Property IO := propertyM do
     classify "empty polynomial" coefficients.isEmpty
     classify "polynomial with at least two terms" (2 ≤ coefficients.length)
     classify "point fits in K (top limb zero)" (point.c2.lane == 0)
-    for tree in trees do
-      annotate s!"tree {tree}"
-      (← rust.ask (["eqeval", tree, toString r.length] ++ (r ++ x).flatMap eWords))
-        === scalars [eqEval r x]
-      (← rust.ask (["eqtable", tree] ++ r.flatMap eWords)) === scalars (eqKernel r)
-      (← rust.ask (["polyeval", tree] ++ eWords point ++ coefficients.flatMap eWords))
-        === scalars [polyEval coefficients point]
+    (← rust.ask (["eqeval", toString r.length] ++ (r ++ x).flatMap eWords))
+      === scalars [eqEval r x]
+    (← rust.ask ("eqtable" :: r.flatMap eWords)) === scalars (eqKernel r)
+    (← rust.ask ("polyeval" :: eWords point ++ coefficients.flatMap eWords))
+      === scalars [polyEval coefficients point]
 
 /-- A large `eq_table`, built in parallel as a tensor product, is the serial one. -/
 def equalityTableInParallel (rust : Driver) : Property IO := propertyM do
@@ -208,9 +200,7 @@ def equalityTableInParallel (rust : Driver) : Property IO := propertyM do
     classify "15 variables (serial side)" (r.length == 15)
     classify "16 variables (parallel threshold)" (r.length == 16)
     classify "17 variables (parallel)" (r.length == 17)
-    for tree in trees do
-      annotate s!"tree {tree}"
-      (← rust.ask (["eqbig", tree] ++ r.flatMap eWords)) === "same"
+    (← rust.ask ("eqbig" :: r.flatMap eWords)) === "same"
 
 /-- The table of seed `seed` cut at `length`, zero after, as the verifier's `multilinearEval` takes
 it. -/
@@ -246,23 +236,15 @@ def multilinearExtension (rust : Driver) : Property IO := propertyM do
     cover 1 "table is not a power of two" (length != 0 && !isPowerOfTwo length)
     cover 10 "point has fewer than three variables (table not a multiple of 8)"
       (point.length < 3)
-    for tree in trees do
-      annotate s!"tree {tree}"
-      (← rust.ask (["mle", tree, lane seed, toString length] ++ point.flatMap eWords))
-        === scalars [multilinearEval (tableOf seed length point.length) point]
+    (← rust.ask (["mle", lane seed, toString length] ++ point.flatMap eWords))
+      === scalars [multilinearEval (tableOf seed length point.length) point]
 
 /-- `mle_eval_par` on an empty table of fewer than three variables: zero, as the table "is zero past
-its end".
-
-It failed on the experimental tree, which asserted `low_vars >= 3` there and panicked, where the
-stable tree returned zero. The Rust's authors made the two trees agree in `b37b369ce`, so it passes
-on both. -/
+its end". The prover asserted `low_vars >= 3` there and panicked, until `b37b369ce`. -/
 def multilinearExtensionOfAShortTable (rust : Driver) : Property IO := propertyM do
   let point ← forAllWith scalars (Gen.list (.constant 0 2) genE)
   pure do
-    for tree in trees do
-      annotate s!"tree {tree}"
-      (← rust.ask (["mle", tree, "0", "0"] ++ point.flatMap eWords)) === scalars [0]
+    (← rust.ask (["mle", "0", "0"] ++ point.flatMap eWords)) === scalars [0]
 
 /-- `mle_eval_par` directly on empty and short full tables, of one, two, four, eight or sixteen
 entries (the short tables below three variables are not a multiple of eight). -/
@@ -276,13 +258,11 @@ def shortMultilinearTables (rust : Driver) : Property IO := propertyM do
     classify "empty table" !full
     classify "full short table" full
     cover 10 "table not a multiple of 8" (full && n < 3)
-    for tree in trees do
-      annotate s!"tree {tree}"
-      (← rust.ask (["mlepar", tree, lane seed, toString length] ++ point.flatMap eWords))
-        === scalars [if full then multilinearEval (tableOf seed length n) point else 0]
+    (← rust.ask (["mlepar", lane seed, toString length] ++ point.flatMap eWords))
+      === scalars [if full then multilinearEval (tableOf seed length n) point else 0]
 
 /-- `powers`, `g_powers`, `g_pow`, `mul_by_g` and `div_by_g`. -/
-def powersOfBothTrees (rust : Driver) : Property IO := propertyM do
+def powersAndGenerator (rust : Driver) : Property IO := propertyM do
   let x ← forAllWith (scalars ∘ List.singleton) genE
   let count ← forAll (Gen.nat (.linear 0 40))
   let exponent ← forAll (Gen.nat (.exponential 0 (2 ^ 40)))
@@ -292,37 +272,12 @@ def powersOfBothTrees (rust : Driver) : Property IO := propertyM do
     classify "exponent is zero" (exponent == 0)
     classify "exponent at least 2^30" (2 ^ 30 ≤ exponent)
     classify "x fits in K (top limb zero)" (x.c2.lane == 0)
-    for tree in trees do
-      annotate s!"tree {tree}"
-      (← rust.ask (["powers", tree, toString count] ++ eWords x)) === scalars (powers x count)
-      (← rust.ask ["gpowers", tree, toString count])
-        === " ".intercalate ((List.range count).map fun i ↦ kWord (power 1 g i))
-      (← rust.ask ["gpow", tree, toString exponent]) === kWord (power 1 g exponent)
-      (← rust.ask ["mulg", tree, kWord a]) === kWord (g * a)
-      (← rust.ask ["divg", tree, kWord a]) === kWord (a * g⁻¹)
-
-/-- The stable tree's `fold` binds the lowest variable of rows, and its `dot` is the verifier's. -/
-def foldAndDot (rust : Driver) : Property IO := propertyM do
-  let width ← forAll (Gen.nat (.constant 1 5))
-  let pairs ← forAll (Gen.nat (.linear 0 4))
-  let table ← forAllWith scalars (Gen.list (.singleton (2 * width * pairs)) genE)
-  let t ← forAllWith (scalars ∘ List.singleton) genE
-  let left ← forAllWith scalars (Gen.list (.linear 0 20) genE)
-  let right ← forAllWith scalars (Gen.list (.singleton left.length) genE)
-  pure do
-    cover 10 "empty table" (pairs == 0)
-    classify "one row pair folded" (pairs == 1)
-    classify "several row pairs" (2 ≤ pairs)
-    classify "width one" (width == 1)
-    classify "width two or three" (2 ≤ width && width ≤ 3)
-    classify "width four or five" (4 ≤ width)
-    classify "empty dot product" left.isEmpty
-    let folded := (List.range pairs).flatMap fun p ↦ (List.range width).map fun j ↦
-      let lo := table.getD (2 * width * p + j) 0
-      let hi := table.getD (2 * width * p + width + j) 0
-      lo + t * (lo + hi)
-    (← rust.ask (["fold", toString width] ++ eWords t ++ table.flatMap eWords)) === scalars folded
-    (← rust.ask ("dot" :: (left ++ right).flatMap eWords)) === scalars [dot left right]
+    (← rust.ask (["powers", toString count] ++ eWords x)) === scalars (powers x count)
+    (← rust.ask ["gpowers", toString count])
+      === " ".intercalate ((List.range count).map fun i ↦ kWord (power 1 g i))
+    (← rust.ask ["gpow", toString exponent]) === kWord (power 1 g exponent)
+    (← rust.ask ["mulg", kWord a]) === kWord (g * a)
+    (← rust.ask ["divg", kWord a]) === kWord (a * g⁻¹)
 
 /-! ## Keccak -/
 
@@ -495,20 +450,18 @@ def main (args : List String) : IO UInt32 := do
   let cases (p : Property IO) : Property IO := (args[1]?.bind String.toNat?).elim p p.withTests
   let select ← Selection.fromEnv
   let ok ← checkGroup "the Rust primitives against the Lean definitions" [
-    ("K in the verifier and both provers", cases (RustProperty.fieldK rust)),
-    ("E in the verifier and both provers", cases (RustProperty.fieldE rust)),
+    ("K in the verifier and the prover", cases (RustProperty.fieldK rust)),
+    ("E in the verifier and the prover", cases (RustProperty.fieldE rust)),
     ("E products two and four at once", cases (RustProperty.fieldBatches rust)),
-    ("eq_eval, eq_table and poly_eval of both trees", cases (RustProperty.equalityAndPolynomials rust)),
+    ("eq_eval, eq_table and poly_eval", cases (RustProperty.equalityAndPolynomials rust)),
     ("eq_table in parallel", cases (RustProperty.equalityTableInParallel rust)),
-    ("mle_eval and mle_eval_par of both trees",
+    ("mle_eval and mle_eval_par",
       (cases (RustProperty.multilinearExtension rust)).withCoverFrom 100),
     ("mle_eval_par of an empty table of fewer than three variables",
       cases (RustProperty.multilinearExtensionOfAShortTable rust)),
     ("mle_eval_par of empty and short full tables",
       (cases (RustProperty.shortMultilinearTables rust)).withCoverFrom 100),
-    ("powers of both trees", cases (RustProperty.powersOfBothTrees rust)),
-    ("the stable tree's fold and dot",
-      (cases (RustProperty.foldAndDot rust)).withCoverFrom 100),
+    ("powers, and powers of the generator", cases (RustProperty.powersAndGenerator rust)),
     ("Keccak-f[1600]", cases (RustProperty.permutation rust)),
     ("Keccak-f[1600], many states",
       (cases (RustProperty.permutationMany rust)).withCoverFrom 100),
