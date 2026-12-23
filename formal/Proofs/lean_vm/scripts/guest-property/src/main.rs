@@ -20,58 +20,29 @@
 //! Streams, entries and words are numbers, as `capture` printed them. A panic is printed as
 //! `panic <message>`.
 
+#![allow(dead_code, unused_imports, unexpected_cfgs, clippy::all)]
+
 use std::io::{BufRead, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
-use aggregation::{AggregateClaims, AggregateProof, OutputClaims, aggregate, unified_guest};
-use stable_lean_vm_core::{StableProver, cpu};
-use stable_primitives::field::F192;
-use verifier::E;
+use aggregation::lean_export::{Node, Witness, captured};
+use aggregation::unified_guest;
+use lean_vm_core::cpu;
+use primitives::field::F192;
 
-type Witness = Vec<(String, Vec<Vec<E>>)>;
+// leanVM's `aggregation`, compiled from its own sources (`../guest-export/build.rs`), with `src/export/` as its child
+// module `aggregation::lean_export`.
+include!(concat!(env!("OUT_DIR"), "/aggregation/overlay.rs"));
 
-/// What the last proof was asked to prove.
-static CAPTURED: Mutex<Option<(Witness, [E; 2])>> = Mutex::new(None);
+/// The witness and the public input of the last node aggregated.
+static CAPTURED: Mutex<Option<(Witness, [F192; 2])>> = Mutex::new(None);
 
-/// The stable prover, recording the witness and the public input it is handed.
-struct Capture;
-
-impl isa::Prover for Capture {
-    const NAME: &'static str = StableProver::NAME;
-
-    fn init() {
-        StableProver::init();
-    }
-
-    fn set_num_threads(n: usize) {
-        StableProver::set_num_threads(n);
-    }
-
-    fn prove(
-        program: &isa::Program,
-        witness: &[(String, Vec<Vec<E>>)],
-        public_input: [E; 2],
-        log_inv_rate: usize,
-    ) -> Result<(Vec<u8>, isa::Stats), String> {
-        *CAPTURED.lock().unwrap() = Some((witness.to_vec(), public_input));
-        StableProver::prove(program, witness, public_input, log_inv_rate)
-    }
-
-    fn map_collect<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
-        StableProver::map_collect(n, f)
-    }
-
-    fn combine_rows(rows: &[u64], weights: &[E]) -> Vec<E> {
-        StableProver::combine_rows(rows, weights)
-    }
-
-    fn dot_rows(rows: &[u64], weights: &[E]) -> Vec<E> {
-        StableProver::dot_rows(rows, weights)
-    }
+/// Keep what a node's guest ran on.
+fn keep((node, witness, public_input): (Node, Witness, [F192; 2])) -> Node {
+    *CAPTURED.lock().unwrap() = Some((witness, public_input));
+    node
 }
-
-type Node = (AggregateClaims, AggregateProof);
 
 /// A node of signer `k`: its leanSPHINCS signature, its leanXMSS signature, its blob, as asked.
 fn leaf(k: u8, sphincs: bool, xmss: bool, blob: bool) -> Result<Node, String> {
@@ -82,8 +53,8 @@ fn leaf(k: u8, sphincs: bool, xmss: bool, blob: bool) -> Result<Node, String> {
         Vec::new()
     };
     let raw_xmss = if xmss {
-        // The specification's key hashes all `2^32` one-time keys: this one holds the leaf it signs at.
-        let secret = lean_xmss::LeanXmssExpandedSecretKey::pruned(&[k; 32], 7..=7).ok_or("no key")?;
+        // The full key hashes all `2^32` one-time keys: this one, pruned at `b = 3`, holds the leaf it signs at.
+        let secret = lean_xmss::LeanXmssExpandedSecretKey::pruned(&[k; 32], 3).ok_or("no key")?;
         vec![(secret.public_key(), message, lean_xmss::sign(&secret, &message, 7))]
     } else {
         Vec::new()
@@ -94,34 +65,18 @@ fn leaf(k: u8, sphincs: bool, xmss: bool, blob: bool) -> Result<Node, String> {
     } else {
         None
     };
-    aggregate::<Capture>(&[], raw_xmss, raw_sphincs, matrix.as_ref(), OutputClaims::All, 2)
-        .map(|(claims, proof, _)| (claims, proof))
-        .map_err(|e| format!("{e:?}"))
-}
-
-fn to_f192(witness: &Witness) -> Vec<(String, Vec<Vec<F192>>)> {
-    witness
-        .iter()
-        .map(|(name, entries)| {
-            let entries = entries
-                .iter()
-                .map(|entry| entry.iter().map(|x| F192::new(x.c0, x.c1, x.c2)).collect());
-            (name.clone(), entries.collect())
-        })
-        .collect()
+    captured(&[], raw_xmss, raw_sphincs, matrix.as_ref()).map(keep)
 }
 
 /// Run the guest on a witness: `accepted`, or why it was refused; with `prove`, prove and verify too.
-fn guest(witness: &Witness, public_input: [E; 2], prove: bool) -> String {
-    let public = public_input.map(|x| F192::new(x.c0, x.c1, x.c2));
-    let witness = to_f192(witness);
-    if let Err(error) = cpu::execute(unified_guest(), &witness, public) {
+fn guest(witness: &Witness, public: [F192; 2], prove: bool) -> String {
+    if let Err(error) = cpu::execute(unified_guest(), witness, public) {
         return format!("refused {:?} at {}", error.fault, error.site).replace('\n', " ").chars().take(300).collect();
     }
     if !prove {
         return "accepted".into();
     }
-    match cpu::prove(unified_guest(), &witness, public, 2) {
+    match cpu::prove(unified_guest(), witness, public, 2) {
         Err(error) => format!("refused in proving: {error:?}").replace('\n', " "),
         Ok((proof, _)) => match cpu::verify(unified_guest(), &public, &proof) {
             Ok(_) => "proved".into(),
@@ -144,9 +99,7 @@ fn run(line: &[&str]) -> Result<String, String> {
                 "both" => leaf(1, true, true, true)?,
                 "parent" => {
                     let children = [leaf(1, true, false, true)?, leaf(2, true, false, false)?];
-                    aggregate::<Capture>(&children, Vec::new(), Vec::new(), None, OutputClaims::All, 2)
-                        .map(|(claims, proof, _)| (claims, proof))
-                        .map_err(|e| format!("{e:?}"))?
+                    captured(&children, Vec::new(), Vec::new(), None).map(keep)?
                 }
                 _ => return Err("no such kind".into()),
             };
@@ -170,7 +123,7 @@ fn run(line: &[&str]) -> Result<String, String> {
             let entries = &mut witness.get_mut(number(stream)?).ok_or("no such stream")?.1;
             let entry = entries.get_mut(number(entry)?).ok_or("no such entry")?;
             let slot = entry.get_mut(number(word)?).ok_or("no such word")?;
-            let value = E::new(
+            let value = F192::new(
                 c0.parse().map_err(|_| "not a limb")?,
                 c1.parse().map_err(|_| "not a limb")?,
                 c2.parse().map_err(|_| "not a limb")?,
@@ -190,7 +143,7 @@ fn run(line: &[&str]) -> Result<String, String> {
                 let entries = &mut witness.get_mut(number(s)?).ok_or("no such stream")?.1;
                 let entry = entries.get_mut(number(e)?).ok_or("no such entry")?;
                 let slot = entry.get_mut(number(w)?).ok_or("no such word")?;
-                let value = E::new(
+                let value = F192::new(
                     c0.parse().map_err(|_| "not a limb")?,
                     c1.parse().map_err(|_| "not a limb")?,
                     c2.parse().map_err(|_| "not a limb")?,
@@ -221,7 +174,7 @@ fn run(line: &[&str]) -> Result<String, String> {
                 let entries = &mut witness.get_mut(number(s)?).ok_or("no such stream")?.1;
                 let entry = entries.get_mut(number(e)?).ok_or("no such entry")?;
                 let slot = entry.get_mut(number(w)?).ok_or("no such word")?;
-                let value = E::new(
+                let value = F192::new(
                     c0.parse().map_err(|_| "not a limb")?,
                     c1.parse().map_err(|_| "not a limb")?,
                     c2.parse().map_err(|_| "not a limb")?,
@@ -247,11 +200,11 @@ fn run(line: &[&str]) -> Result<String, String> {
             let slot = entry.get_mut(number(word)?).ok_or("no such word")?;
             let bit = number(bit)? % 192;
             *slot = if bit < 64 {
-                E::new(slot.c0 ^ (1 << bit), slot.c1, slot.c2)
+                F192::new(slot.c0 ^ (1 << bit), slot.c1, slot.c2)
             } else if bit < 128 {
-                E::new(slot.c0, slot.c1 ^ (1 << (bit - 64)), slot.c2)
+                F192::new(slot.c0, slot.c1 ^ (1 << (bit - 64)), slot.c2)
             } else {
-                E::new(slot.c0, slot.c1, slot.c2 ^ (1 << (bit - 128)))
+                F192::new(slot.c0, slot.c1, slot.c2 ^ (1 << (bit - 128)))
             };
             guest(&witness, *public_input, false)
         }
@@ -277,7 +230,7 @@ fn run(line: &[&str]) -> Result<String, String> {
 fn main() {
     // Panics are reported on the result line, not on standard error.
     std::panic::set_hook(Box::new(|_| {}));
-    <Capture as isa::Prover>::init();
+    dispatch::TieredProver::init();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     for line in std::io::stdin().lock().lines() {

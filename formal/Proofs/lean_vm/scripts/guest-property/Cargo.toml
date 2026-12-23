@@ -1,27 +1,42 @@
 # The recursion guest (`guests/lean_ethereum.py`) on witnesses changed one hint at a time, so that
 # `lake exe guest-property` (cli/GuestProperty.lean) can ask which hints the guest leaves to the
-# prover. The honest witness is captured through the public `isa::Prover` interface, by a prover
-# that records what `aggregation::aggregate` hands it and then proves with the stable one.
+# prover. `aggregate` hands its witness to the prover with no public interface between the two, so
+# this crate compiles leanVM's `aggregation` sources as its own, as `../guest-export` does and by
+# that crate's build script: the copy keeps the hook `aggregation`'s tests read a node's hint
+# streams through, and `src/export/` becomes its child module, which records them. Cargo runs that
+# script at every build: it asks to run again when a `build.rs` here changes, and there is none.
 #
-# leanVM is this repository (`../../../..`); `Cargo.lock` is its.
+# leanVM is this repository (`../../../../..`); `Cargo.lock` is its.
 [package]
 name = "leanvm-guest-property"
 version = "0.0.0"
 edition = "2024"
 publish = false
+build = "../guest-export/build.rs"
+
+# The overlay's sources use these, which cargo-machete, reading this crate's own sources, cannot see.
+[package.metadata.cargo-machete]
+ignored = ["claims", "fiat_shamir_prover", "isa", "keccak256", "pcs", "tracing", "verifier", "zkdsl_compiler"]
 
 # Its own workspace, not a member of leanVM's, whose members still inherit that one's settings.
 [workspace]
 
 [dependencies]
-isa = { path = "../../../../crates/isa" }
-verifier = { path = "../../../../crates/verifier" }
-aggregation = { path = "../../../../crates/aggregation" }
-lean_xmss = { path = "../../../../crates/lean_xmss" }
-lean_sphincs = { path = "../../../../crates/lean_sphincs" }
-lean_da = { path = "../../../../crates/lean_da" }
-stable_primitives = { path = "../../../../crates/stable_prover/primitives" }
-stable_lean_vm_core = { path = "../../../../crates/stable_prover/lean_vm_core" }
+# aggregation's own dependencies (crates/aggregation/Cargo.toml), by path and under the same names.
+isa = { path = "../../../../../crates/isa" }
+verifier = { path = "../../../../../crates/verifier" }
+keccak256 = { path = "../../../../../crates/keccak256" }
+fiat_shamir_prover = { path = "../../../../../crates/prover/fiat_shamir_prover" }
+zkdsl_compiler = { path = "../../../../../crates/zkdsl_compiler" }
+claims = { path = "../../../../../crates/claims" }
+lean_xmss = { path = "../../../../../crates/lean_xmss" }
+lean_sphincs = { path = "../../../../../crates/lean_sphincs" }
+lean_da = { path = "../../../../../crates/lean_da" }
+lean_vm_core = { path = "../../../../../crates/prover/lean_vm_core" }
+dispatch = { path = "../../../../../crates/dispatch" }
+pcs = { path = "../../../../../crates/prover/pcs" }
+primitives = { path = "../../../../../crates/prover/primitives" }
+tracing = "0.1.26"
 
 [profile.release]
 codegen-units = 1
