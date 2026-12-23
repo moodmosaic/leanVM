@@ -391,14 +391,16 @@ def nonceScalar (nonce : Nat) : E := E.ofLimbs (K.ofLane (UInt64.ofNat nonce)) 0
 def lowBitsZero (bits : Nat) (w : UInt64) : Bool := w.toNat % 2 ^ bits == 0
 
 /-- The prover's sponge against the statement's, run beside it: the same challenges, and a grind's
-nonce is the least whose proof of work has its low bits zero. -/
+nonce is the least whose proof of work has its low bits zero. A grind of fewer than ten bits is
+searched in order and one of ten or more on the pool, in windows of batches, so the sequences
+have both: up to 6 bits, and less often 10 to 12, about `2^bits` permutations here each. -/
 def sponge (rust : Driver) : StateMachine Seeded Asking Sponge IO where
   initState := (fun iv publicInput ↦ { iv, publicInput })
     <$> Gen.list (.singleton 4) genLane <*> Gen.list (.singleton 4) genLane
   transitions s :=
     if s.ground then pure .sample
-    else Gen.frequency [(4, .observe <$> genLane <*> genLane <*> genLane), (3, pure .sample),
-      (1, .grind <$> Gen.nat (.constant 0 6))]
+    else Gen.frequency [(8, .observe <$> genLane <*> genLane <*> genLane), (6, pure .sample),
+      (2, .grind <$> Gen.nat (.constant 0 6)), (1, .grind <$> Gen.nat (.constant 10 12))]
   preconditions s
     | .sample => true
     | _ => !s.ground
@@ -427,6 +429,7 @@ def sponge (rust : Driver) : StateMachine Seeded Asking Sponge IO where
       classify "grind" true
       classify "grind zero bits" (bits == 0)
       classify "grind more than three bits" (3 < bits)
+      classify "grind on the pool, ten bits or more" (10 ≤ bits)
       let answer ← rust.ask ["sgrind", toString bits]
       if bits = 0 then
         answer === "none"
