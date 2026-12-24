@@ -224,8 +224,10 @@ def multilinearExtension (rust : Driver) : Property IO := propertyM do
   let kept ← forAll (if point.length < 10 then
       Gen.frequency [(1, pure 0), (1, pure 1)]
     else
-      Gen.frequency [(2, pure maxKept), (1, pure 0),
-        (2, do let k ← Gen.nat (.constant 1 maxKept); pure k)])
+      -- Three rows are not a power of two, where the point leaves room for them.
+      Gen.frequency ([(2, pure maxKept), (1, pure 0),
+        (2, do let k ← Gen.nat (.constant 1 maxKept); pure k)] ++
+        (if 3 < maxKept then [(2, pure 3)] else [])))
   let seed ← forAll genLane
   let length := kept * 2 ^ min point.length 10
   let full := length == 2 ^ point.length
